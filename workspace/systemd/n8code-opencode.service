@@ -1,0 +1,17 @@
+[Unit]
+Description=N8code OpenCode API/TUI backend
+After=network.target
+
+[Service]
+Type=simple
+User=dev
+Environment=HOME=/home/dev
+WorkingDirectory=/home/dev/workspace
+# OpenCode installs on first use, so exiting cleanly when it is absent avoids a
+# restart loop. The unit starts normally once the Agent tab installs the CLI.
+ExecStart=/bin/bash -lc 'command -v opencode >/dev/null 2>&1 || exit 0; exec opencode serve --hostname 127.0.0.1 --port 4096'
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

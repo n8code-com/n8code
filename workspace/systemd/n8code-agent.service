@@ -1,0 +1,18 @@
+[Unit]
+Description=N8code workspace agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dev
+EnvironmentFile=-/etc/n8code/agent.env
+Environment=HOME=/home/dev
+ExecStart=/usr/bin/node /opt/n8code/agent.mjs
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

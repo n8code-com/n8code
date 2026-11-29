@@ -1,0 +1,11 @@
+network:
+  protocol: http
+  interface: 127.0.0.1
+  websocket_port: 6080
+
+desktop:
+  resolution:
+    width: 1920
+    height: 1080
+  allow_resize: true
+  pixel_depth: 24

@@ -1,0 +1,142 @@
+# Incus workspace image and host scripts
+
+This directory documents the reproducible pieces. The scripts currently live
+under `scripts/` so the control plane and dashboard can call the same paths.
+
+Fix propagation: workspace fixes belong in `images/workspace/`,
+`scripts/workspace-inplace.sh` and the bake scripts, and must be published into
+the image. Host fixes belong in `scripts/install-incus-host.sh` and must be
+rerun on both OVH and Contabo. Control-plane fixes are deployed with the control
+plane, not copied into the host installer. See `AGENTS.md` and `plans/README.md`.
+
+| Artifact | Path |
+|---|---|
+| Host installer | `scripts/install-incus-host.sh` |
+| In-place workspace profile | `scripts/workspace-inplace.sh` |
+| Project checkpoint runtime | `scripts/workspace-checkpoint-runtime.sh` |
+| Lean session launcher | `images/workspace/config/n8code-session.sh` |
+| noVNC backend | `images/workspace/config/n8code-novnc.sh` |
+| Android AVD runtime helper | `scripts/workspace-android.sh` |
+| Android SDK/AVD image bake | `scripts/workspace-android-bake.sh` |
+| Stable image manifest | `data/stable-image.json` (gitignored, host-local) |
+| Exported image | `data/n8code-workspace.tar.gz` (gitignored, ~4.1 GB) |
+
+The current stable image is `n8code-workspace` fingerprint
+`6e42bf7f018a…`, version `2026.11.29-firefox`. It bakes the Android SDK 35,
+emulator, the `n8code` AVD and scrcpy 5.0.1 in addition to the lean Phase 1
+profile, and installs Firefox 161.0 from the Mozilla deb repository,
+`xdg-utils`, a display-aware `/usr/local/bin/xdg-open` wrapper and Firefox
+policies. The in-place profile marker is also `2026.11.29-firefox`; the control
+plane installs `/usr/local/bin/n8code-android` on start for workspaces that
+predate the image, and applies the browser profile when Firefox or the wrapper
+is missing. Hosts without `/dev/kvm` keep the image but run the AVD only in
+software mode.
+
+## Hosted server enrollment
+
+`get.n8code.com` is served by Caddy and rewrites `/` to the control plane's
+`/api/fleet/installer.sh`. The wrapper (`scripts/get-n8code-install.sh`) claims a
+one-time token, downloads `scripts/install-incus-host.sh` and the current image
+from `/api/fleet/image/n8code-workspace.tar.gz`, verifies both sha256 values,
+runs the host installer, and reports completion. Enrollment tokens are created
+by the authenticated app (`POST /api/fleet/enrollments`) and expire after 30
+minutes. See `plans/host-enrollment.md`.
+
+## Export the current image
+
+Run this as the `n8code` host user (or root); `/var/lib/n8code` is normally
+root/ubuntu-owned and not writable by `n8code`.
+
+```bash
+incus image export n8code-workspace /home/n8code/n8code-workspace --quiet
+sha256sum /home/n8code/n8code-workspace.tar.gz
+# copy the .tar.gz to data/n8code-workspace.tar.gz on the control-plane machine
+```
+
+## Build/update notes
+
+There is no fully reproducible Incus image build script yet. `infra/incus/provision.sh`
+is a package-list/starting point copied from the old Packer build; it still
+expects uploaded `/tmp/n8code-*` files and enables UFW, so it is not used by the
+stable image. Agent CLIs (OpenCode, Claude Code, Codex, Gemini, aider) are not
+installed by the image; the control plane installs the current release on first
+use. The image is patched by launching a temporary container from the
+current alias, applying `scripts/workspace-inplace.sh`, then publishing:
+
+```bash
+incus init n8code-workspace ws-image-patch -p n8code-ws --quiet
+incus start ws-image-patch
+# Run the script by path so it installs itself as
+# /usr/local/bin/n8code-workspace-profile as well as applying the profile.
+incus exec ws-image-patch -- bash -c 'cat > /tmp/workspace-inplace.sh' < scripts/workspace-inplace.sh
+incus exec ws-image-patch -- bash /tmp/workspace-inplace.sh
+# Install the Android AVD runtime helper (the control plane also installs it at
+# workspace start, but the image should carry it).
+incus file push scripts/workspace-android.sh ws-image-patch/tmp/n8code-android
+incus exec ws-image-patch -- install -m 0755 /tmp/n8code-android /usr/local/bin/n8code-android
+# Bake the Android SDK, emulator and the n8code AVD. This downloads roughly
+# 3-4 GB and adds about 6 GB to the image. Do not boot the AVD before publish:
+# first boot writes a multi-gigabyte userdata image. The script also installs
+# scrcpy 5.x from upstream because Ubuntu's 1.25 cannot drive Android 15.
+incus file push scripts/workspace-android-bake.sh ws-image-patch/tmp/workspace-android-bake.sh
+incus exec ws-image-patch -- bash /tmp/workspace-android-bake.sh
+# Bake the checkpoint runtime (Docker 27.5.1 + containerd 1.7.27 + CRIU). The
+# patch instance must inherit the privileged/seccomp-off n8code-ws profile.
+incus file push scripts/workspace-checkpoint-runtime.sh ws-image-patch/usr/local/bin/n8code-checkpoint-runtime
+incus exec ws-image-patch -- chmod 0755 /usr/local/bin/n8code-checkpoint-runtime
+incus exec ws-image-patch -- env N8CODE_ALLOW_DOCKER_RESTART=1 /usr/local/bin/n8code-checkpoint-runtime
+incus stop ws-image-patch
+incus publish ws-image-patch --alias n8code-workspace --reuse --expire 2099-01-01T00:00:00Z
+incus delete --force ws-image-patch
+```
+
+### Browser bake (profile `2026.11.29-firefox`)
+
+The profile installs Firefox 161.0 from the Mozilla APT repository (pinned so
+Ubuntu's `1:1snap1` snap shim does not win), `xdg-utils`, a
+`/usr/local/bin/xdg-open` wrapper, Firefox policies and the `dev` user's
+default-browser mapping. The bake container needs outbound network for the
+~94 MB Firefox download; the profile writes `/etc/n8code/browser-profile` when
+it succeeds and the control plane re-applies the profile if Firefox or the
+wrapper is missing.
+
+For a profile-only change like this one, start from the current Android alias
+and skip the Android/checkpoint bake steps after verifying the inherited files:
+
+```bash
+incus init n8code-workspace ws-image-patch-firefox -p n8code-ws --quiet
+incus start ws-image-patch-firefox
+incus exec ws-image-patch-firefox -- bash -c 'cat > /tmp/workspace-inplace.sh' < scripts/workspace-inplace.sh
+incus exec ws-image-patch-firefox -- bash /tmp/workspace-inplace.sh
+incus exec ws-image-patch-firefox -- bash -lc 'firefox --version; command -v xdg-open; test -x /usr/local/bin/n8code-android && echo android-ok'
+# -> Mozilla Firefox 161.0; /usr/local/bin/xdg-open; android-ok
+
+# Optional desktop smoke test (clean the test profile afterwards):
+incus exec ws-image-patch-firefox -- systemctl start n8code-kasmvnc
+incus exec ws-image-patch-firefox -- runuser -u dev -- env HOME=/home/dev DISPLAY=:1 /usr/local/bin/xdg-open http://127.0.0.1:6080
+incus exec ws-image-patch-firefox -- bash -lc 'rm -rf /home/dev/.mozilla /home/dev/.cache/mozilla /home/dev/.vnc/ws-image-patch-firefox:1.*'
+incus stop ws-image-patch-firefox
+incus publish ws-image-patch-firefox --alias n8code-workspace --reuse --expire 2099-01-01T00:00:00Z
+```
+
+Firefox logs `Sandbox: CanCreateUserNamespace() unshare(CLONE_NEWPID): EPERM` in
+the privileged Incus container and falls back to a weaker content sandbox. It
+still launches and renders; `MOZ_DISABLE_CONTENT_SANDBOX=1` was not needed. If
+pages break, test that fallback in a temporary container before baking it in.
+
+The Firefox bake keeps the Android AVD baseline; do not re-run the 6 GB Android
+bake unless the Android SDK itself changed. The checkpoint runtime is installed
+by the control plane on workspace start, not by the image.
+
+The `n8code-ws` profile is intentionally **privileged with the Incus seccomp
+policy disabled** so CRIU can checkpoint nested Docker containers. Workspace
+root can affect the VPS host; only use this profile on single-tenant hosts with
+trusted users. Docker is pinned to 27.5.1 because Docker 28+ cannot restore
+bridge-network checkpoints (moby/moby#50750). If an older image ships Docker
+29, the control plane's checkpoint runtime downgrades it on the first workspace
+start.
+
+Then export the tarball, update `data/stable-image.json` (version, fingerprint
+and sha256), and use the control plane's **Update all nodes** action or
+`POST /api/fleet/nodes/:id/update`. Adding a reproducible build from
+`images/workspace` is an open task in `plans/incus-host-install.md`.
