@@ -47,26 +47,44 @@ EOF
 }
 
 run_status() {
-  [ "$(id -u)" -eq 0 ] || die "Run as root: sudo n8code status"
   local host_env="$HOST_ENV"
   if [ ! -f "$host_env" ] && [ -f /etc/cloud9/host.env ]; then
     host_env=/etc/cloud9/host.env
   fi
   if [ -f "$host_env" ]; then
     echo "Host configuration: $host_env"
-    cat "$host_env"
+    if [ -r "$host_env" ]; then
+      cat "$host_env"
+    else
+      echo "(readable only by root)"
+    fi
   else
     echo "No $HOST_ENV found; this host has not been installed with n8code."
   fi
   echo
   if command -v incus >/dev/null 2>&1; then
     incus profile list --format csv -c n 2>/dev/null || true
-    incus image list --format csv -c l,f,expires_at 2>/dev/null || true
+    incus image alias list --format csv 2>/dev/null || true
   fi
 }
 
 run_update() {
-  [ "$(id -u)" -eq 0 ] || die "Run as root: sudo n8code update"
+  if [ "$(id -u)" -ne 0 ]; then
+    if ! id -nG | tr ' ' '\n' | grep -qx incus-admin; then
+      die "Run as root or as a member of the incus-admin group."
+    fi
+    if incus profile show cloud9-ws >/dev/null 2>&1; then
+      incus profile copy cloud9-ws n8code-ws --refresh
+    fi
+    if ! incus image alias list --format csv | cut -d, -f1 | grep -qx n8code-workspace; then
+      local old_fingerprint
+      old_fingerprint="$(incus image alias list --format csv | awk -F, '$1=="cloud9-workspace"{print $2; exit}')"
+      [ -n "$old_fingerprint" ] || die "No cloud9-workspace or n8code-workspace image alias found."
+      incus image alias create n8code-workspace "$old_fingerprint"
+    fi
+    log "Incus-only update complete (host user and systemd changes require root)"
+    return 0
+  fi
   local host_env="$HOST_ENV"
   if [ ! -f "$host_env" ] && [ -f /etc/cloud9/host.env ]; then
     host_env=/etc/cloud9/host.env
@@ -74,10 +92,12 @@ run_update() {
   [ -f "$host_env" ] || die "No $HOST_ENV found. Install this host first."
   # shellcheck disable=SC1090
   . "$host_env"
-  # Normalize the pre-rename host.env keys.
-  N8CODE_IMAGE="${N8CODE_IMAGE:-${CLOUD9_IMAGE:-n8code-workspace}}"
-  N8CODE_PROFILE="${N8CODE_PROFILE:-${CLOUD9_PROFILE:-n8code-ws}}"
-  N8CODE_SSH_USER="${N8CODE_SSH_USER:-${CLOUD9_SSH_USER:-n8code}}"
+  # The pre-rename host.env used CLOUD9_* keys. Ignore those values: an update
+  # is exactly the migration to the n8code names. A new /etc/n8code/host.env
+  # can still override the defaults explicitly.
+  N8CODE_IMAGE="${N8CODE_IMAGE:-n8code-workspace}"
+  N8CODE_PROFILE="${N8CODE_PROFILE:-n8code-ws}"
+  N8CODE_SSH_USER="${N8CODE_SSH_USER:-n8code}"
   INSTALLER_URL="${N8CODE_INSTALLER_URL:-$INSTALLER_URL}"
   local image_file="${N8CODE_IMAGE_FILE:-$IMAGE_PATH}"
   if [ ! -f "$image_file" ] && [ -f /var/lib/cloud9/cloud9-workspace.tar.gz ]; then

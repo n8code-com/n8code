@@ -327,12 +327,12 @@ fi
 # ---------------------------------------------------------------------------
 # Golden image
 # ---------------------------------------------------------------------------
-if incus image list --format csv -c l | tr ',' '\n' | grep -qx "$IMAGE_NAME"; then
-  log "Image ${IMAGE_NAME} already exists"
-elif incus image list --format csv -c l | tr ',' '\n' | grep -qx "cloud9-workspace"; then
+if incus image alias list --format csv | cut -d, -f1 | grep -qx "$IMAGE_NAME"; then
+  log "Image alias ${IMAGE_NAME} already exists"
+elif incus image alias list --format csv | cut -d, -f1 | grep -qx "cloud9-workspace"; then
   # Rename compatibility: reuse the fingerprint imported under the old product
   # name instead of uploading the 4 GB tarball again.
-  OLD_FINGERPRINT="$(incus image list cloud9-workspace --format csv -c f 2>/dev/null | head -1 | cut -d, -f1)"
+  OLD_FINGERPRINT="$(incus image alias list --format csv | awk -F, '$1=="cloud9-workspace"{print $2; exit}')"
   [ -n "$OLD_FINGERPRINT" ] || die "cloud9-workspace exists but has no fingerprint"
   log "Creating ${IMAGE_NAME} alias for existing image ${OLD_FINGERPRINT}"
   incus image alias create "$IMAGE_NAME" "$OLD_FINGERPRINT"
@@ -366,23 +366,40 @@ fi
 getent group incus-admin >/dev/null 2>&1 || groupadd --system incus-admin
 usermod -aG incus-admin "$SSH_USER"
 passwd -l "$SSH_USER" >/dev/null 2>&1 || true
-
-install -d -m 0700 -o "$SSH_USER" -g "$SSH_USER" "/home/${SSH_USER}/.ssh"
-touch "/home/${SSH_USER}/.ssh/authorized_keys"
-if ! grep -qxF "$SSH_PUBKEY" "/home/${SSH_USER}/.ssh/authorized_keys"; then
-  printf '%s\n' "$SSH_PUBKEY" >> "/home/${SSH_USER}/.ssh/authorized_keys"
+# The cloud/API deployment may have created the same system user with a
+# nologin shell and /opt/n8code home. Keep that home (the service uses it) but
+# allow key-only SSH and install authorized_keys where sshd will read it.
+SSH_HOME="$(getent passwd "$SSH_USER" | cut -d: -f6)"
+[ -n "$SSH_HOME" ] || SSH_HOME="/home/${SSH_USER}"
+if [ "$(getent passwd "$SSH_USER" | cut -d: -f7)" = "/usr/sbin/nologin" ]; then
+  usermod -s /bin/bash "$SSH_USER"
+fi
+install -d -m 0700 -o "$SSH_USER" -g "$SSH_USER" "${SSH_HOME}/.ssh"
+touch "${SSH_HOME}/.ssh/authorized_keys"
+if ! grep -qxF "$SSH_PUBKEY" "${SSH_HOME}/.ssh/authorized_keys"; then
+  printf '%s\n' "$SSH_PUBKEY" >> "${SSH_HOME}/.ssh/authorized_keys"
 fi
 if [ -s "/home/cloud9/.ssh/authorized_keys" ]; then
   while IFS= read -r legacy_key; do
     [ -n "$legacy_key" ] || continue
-    if ! grep -qxF "$legacy_key" "/home/${SSH_USER}/.ssh/authorized_keys"; then
-      printf '%s\n' "$legacy_key" >> "/home/${SSH_USER}/.ssh/authorized_keys"
+    if ! grep -qxF "$legacy_key" "${SSH_HOME}/.ssh/authorized_keys"; then
+      printf '%s\n' "$legacy_key" >> "${SSH_HOME}/.ssh/authorized_keys"
     fi
   done < "/home/cloud9/.ssh/authorized_keys"
 fi
-chown "$SSH_USER:$SSH_USER" "/home/${SSH_USER}/.ssh/authorized_keys"
-chmod 0600 "/home/${SSH_USER}/.ssh/authorized_keys"
-chmod 0755 "/home/${SSH_USER}"
+if [ -s "/home/${SSH_USER}/.ssh/authorized_keys" ] && [ "${SSH_HOME}" != "/home/${SSH_USER}" ]; then
+  while IFS= read -r old_key; do
+    [ -n "$old_key" ] || continue
+    if ! grep -qxF "$old_key" "${SSH_HOME}/.ssh/authorized_keys"; then
+      printf '%s\n' "$old_key" >> "${SSH_HOME}/.ssh/authorized_keys"
+    fi
+  done < "/home/${SSH_USER}/.ssh/authorized_keys"
+fi
+chown "$SSH_USER:$SSH_USER" "${SSH_HOME}/.ssh/authorized_keys"
+chmod 0600 "${SSH_HOME}/.ssh/authorized_keys"
+if [ "$SSH_HOME" = "/home/${SSH_USER}" ]; then
+  chmod 0755 "$SSH_HOME"
+fi
 
 # ---------------------------------------------------------------------------
 # fail2ban: 3 failed SSH passwords per IP per 24h, ban for 24h
