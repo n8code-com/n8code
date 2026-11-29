@@ -47,6 +47,16 @@ sudo n8code update
 alias and SSH user, and preserves existing workspaces. The settings are read
 from `/etc/n8code/host.env`.
 
+Hosts that only expose the key-only `incus-admin` user can run the same command
+without root:
+
+```bash
+./n8code update
+```
+
+That path updates the Incus profile and image alias and reports that host user
+and systemd changes still need root.
+
 ## Status
 
 ```bash
