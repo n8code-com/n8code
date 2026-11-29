@@ -10,6 +10,9 @@ Environment=DISPLAY=:1
 ExecStart=/usr/local/bin/n8code-kasmvnc
 Restart=always
 RestartSec=3
+# The whole XFCE session runs inside this unit. systemd's 15% default is 153
+# tasks on a 1024-pid container, which breaks browsers and extra transports.
+TasksMax=infinity
 
 [Install]
 WantedBy=multi-user.target

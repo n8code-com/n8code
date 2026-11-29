@@ -1,7 +1,13 @@
 network:
   protocol: http
-  interface: 127.0.0.1
+  # The container's network is private (Incus bridge); the host reaches this
+  # port through the SSH tunnel. Binding loopback would make the tunnel fail.
+  interface: 0.0.0.0
   websocket_port: 6080
+  ssl:
+    # The SSH tunnel already encrypts the connection. Plain HTTP avoids the
+    # self-signed-certificate error in the Electron webview.
+    require_ssl: false
 
 desktop:
   resolution:

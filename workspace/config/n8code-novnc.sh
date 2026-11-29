@@ -18,8 +18,10 @@ done
 # unit cgroup, so this supervisor and x11vnc are cleaned up with websockify.
 (
   while true; do
-    x11vnc -display :1 -localhost -nopw -forever -shared -rfbport 5900 \
-      -o /home/dev/.vnc/x11vnc.log
+    # -xrandr lets the noVNC client resize the X display to the panel size
+    # (resize=remote) instead of showing a fixed 1920x1080 canvas.
+    x11vnc -display :1 -localhost -nopw -forever -shared -xrandr \
+      -rfbport 5900 -o /home/dev/.vnc/x11vnc.log
     sleep 2
   done
 ) &

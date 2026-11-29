@@ -18,7 +18,7 @@
 # Control-plane fixes belong in apps/api, not here.
 set -u
 
-VERSION="${N8CODE_PROFILE_VERSION:-2026.11.29-firefox}"
+VERSION="${N8CODE_PROFILE_VERSION:-2026.11.30-desktop}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
 
@@ -40,8 +40,10 @@ done
 
 (
   while true; do
-    x11vnc -display :1 -localhost -nopw -forever -shared -rfbport 5900 \
-      -o /home/dev/.vnc/x11vnc.log
+    # -xrandr lets the noVNC client resize the X display to the panel size
+    # (resize=remote) instead of showing a fixed 1920x1080 canvas.
+    x11vnc -display :1 -localhost -nopw -forever -shared -xrandr \
+      -rfbport 5900 -o /home/dev/.vnc/x11vnc.log
     sleep 2
   done
 ) &
@@ -65,28 +67,49 @@ if command -v opencode >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------------------
-# Session launcher: lean by default, start-all for debugging
+# Session launcher: start only the selected transport
 # ---------------------------------------------------------------------------
 cat > /usr/local/bin/n8code-session <<'N8CODE_SESSION'
 #!/usr/bin/env bash
+# N8code desktop session launcher.
+#
+# Usage:
+#   n8code-session start [auto|kasmvnc|novnc|xrdp|selkies|web-preview|legacy|all]
+#   n8code-session stop
+#   n8code-session status
+#
+# Only the selected transport is started. Switching to xrdp stops the KasmVNC
+# stack (xrdp runs its own Xvnc session); switching back starts it again.
+# `start` with no transport keeps the old KasmVNC + noVNC behaviour so an older
+# desktop build can still open the default transport.
 set -uo pipefail
 
-LEAN_UNITS=(n8code-kasmvnc n8code-novnc n8code-opencode)
-ALL_UNITS=(n8code-kasmvnc n8code-selkies n8code-novnc n8code-opencode xrdp)
+ALL_UNITS=(
+  n8code-kasmvnc
+  n8code-xfdesktop
+  n8code-novnc
+  n8code-selkies
+  n8code-opencode
+  xrdp
+  xrdp-sesman
+)
 
 usage() {
-  echo "usage: n8code-session start|start-all|stop|status" >&2
+  echo "usage: n8code-session start [auto|kasmvnc|novnc|xrdp|selkies|web-preview|legacy|all] | stop | status" >&2
   exit 2
 }
+
+log() { printf '[n8code-session] %s\n' "$*"; }
 
 port_open() {
   local port="$1"
   ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$"
 }
 
-wait_for_kasmvnc() {
-  for _ in $(seq 1 30); do
-    if port_open 6080; then
+wait_for_port() {
+  local port="$1" seconds="${2:-30}"
+  for _ in $(seq 1 "$seconds"); do
+    if port_open "$port"; then
       return 0
     fi
     sleep 1
@@ -94,32 +117,121 @@ wait_for_kasmvnc() {
   return 1
 }
 
+start_opencode() {
+  if command -v opencode >/dev/null 2>&1; then
+    systemctl start n8code-opencode 2>/dev/null || true
+  fi
+}
+
+start_kasmvnc() {
+  systemctl start n8code-kasmvnc || {
+    log "n8code-kasmvnc failed to start"
+    systemctl --no-pager --lines=20 status n8code-kasmvnc 2>/dev/null || true
+    return 1
+  }
+  if ! wait_for_port 6080 30; then
+    log "KasmVNC did not open port 6080"
+    systemctl --no-pager --lines=20 status n8code-kasmvnc 2>/dev/null || true
+    return 1
+  fi
+  systemctl start n8code-xfdesktop 2>/dev/null || true
+  start_opencode
+  return 0
+}
+
+start_novnc() {
+  start_kasmvnc || return 1
+  systemctl start n8code-novnc || {
+    log "n8code-novnc failed to start"
+    return 1
+  }
+  if ! wait_for_port 6081 20; then
+    log "noVNC (websockify) did not open port 6081"
+    return 1
+  fi
+  return 0
+}
+
+start_xrdp() {
+  # xrdp starts its own Xvnc on display :10; it does not need KasmVNC.
+  systemctl start xrdp-sesman 2>/dev/null || true
+  systemctl start xrdp || {
+    log "xrdp failed to start"
+    systemctl --no-pager --lines=20 status xrdp xrdp-sesman 2>/dev/null || true
+    return 1
+  }
+  if ! wait_for_port 3389 20; then
+    log "xrdp did not open port 3389"
+    systemctl --no-pager --lines=20 status xrdp xrdp-sesman 2>/dev/null || true
+    return 1
+  fi
+  return 0
+}
+
+start_selkies() {
+  start_kasmvnc || return 1
+  systemctl start n8code-selkies 2>/dev/null || true
+  return 0
+}
+
+stop_other_transports() {
+  local keep="$1"
+  if [ "$keep" != "novnc" ]; then
+    systemctl stop n8code-novnc 2>/dev/null || true
+  fi
+  if [ "$keep" != "selkies" ]; then
+    systemctl stop n8code-selkies 2>/dev/null || true
+  fi
+  if [ "$keep" != "xrdp" ]; then
+    systemctl stop xrdp xrdp-sesman 2>/dev/null || true
+  fi
+  if [ "$keep" != "kasmvnc" ] && [ "$keep" != "novnc" ] && [ "$keep" != "selkies" ]; then
+    systemctl stop n8code-xfdesktop 2>/dev/null || true
+    systemctl stop n8code-kasmvnc 2>/dev/null || true
+  fi
+}
+
 case "${1:-}" in
   start)
-    # KasmVNC is the X server and required. noVNC is always started; OpenCode
-    # only starts once its CLI has been installed from the Agent tab.
-    systemctl start n8code-kasmvnc || exit 1
-    wait_for_kasmvnc || {
-      echo "KasmVNC did not open port 6080" >&2
-      exit 1
-    }
-    if command -v opencode >/dev/null 2>&1; then
-      systemctl start n8code-opencode 2>/dev/null || true
-    fi
-    systemctl start n8code-novnc 2>/dev/null || true
+    transport="${2:-legacy}"
+    case "$transport" in
+      legacy|all)
+        stop_other_transports "novnc"
+        start_novnc || exit 1
+        ;;
+      auto|kasmvnc)
+        stop_other_transports "kasmvnc"
+        start_kasmvnc || exit 1
+        ;;
+      novnc)
+        stop_other_transports "novnc"
+        start_novnc || exit 1
+        ;;
+      xrdp)
+        stop_other_transports "xrdp"
+        start_xrdp || exit 1
+        ;;
+      selkies)
+        stop_other_transports "selkies"
+        start_selkies || exit 1
+        ;;
+      web-preview)
+        # Not a desktop; the Browser panel opens the forwarded dev server.
+        stop_other_transports "none"
+        ;;
+      *)
+        usage
+        ;;
+    esac
     ;;
   start-all)
     systemctl start n8code-kasmvnc
-    for unit in n8code-selkies n8code-novnc n8code-opencode xrdp; do
-      if [ "$unit" = "n8code-opencode" ] && ! command -v opencode >/dev/null 2>&1; then
-        continue
-      fi
+    wait_for_port 6080 30 || log "KasmVNC did not open port 6080"
+    systemctl start n8code-xfdesktop 2>/dev/null || true
+    start_opencode
+    for unit in n8code-novnc n8code-selkies xrdp xrdp-sesman; do
       systemctl start "$unit" 2>/dev/null || true
     done
-    wait_for_kasmvnc || {
-      echo "KasmVNC did not open port 6080" >&2
-      exit 1
-    }
     ;;
   stop)
     for unit in "${ALL_UNITS[@]}"; do
@@ -135,6 +247,301 @@ case "${1:-}" in
 esac
 N8CODE_SESSION
 chmod 0755 /usr/local/bin/n8code-session
+
+# ---------------------------------------------------------------------------
+# KasmVNC: HTTP inside the SSH tunnel, private-container bind, configurable
+# geometry. TLS was the reason the Electron webview showed a certificate error.
+# ---------------------------------------------------------------------------
+cat > /etc/kasmvnc/kasmvnc.yaml <<'N8CODE_KASMVNC_YAML'
+network:
+  protocol: http
+  # The container network is private (Incus bridge); the host reaches this
+  # port through the SSH tunnel. Loopback would make the tunnel fail.
+  interface: 0.0.0.0
+  websocket_port: 6080
+  ssl:
+    # The SSH tunnel already encrypts the connection. Plain HTTP avoids the
+    # self-signed-certificate error in the Electron webview.
+    require_ssl: false
+
+desktop:
+  resolution:
+    width: 1920
+    height: 1080
+  allow_resize: true
+  pixel_depth: 24
+N8CODE_KASMVNC_YAML
+
+cat > /usr/local/bin/n8code-kasmvnc <<'N8CODE_KASMVNC'
+#!/bin/bash
+set -u
+export HOME=/home/dev
+export DISPLAY=:1
+
+# Per-workspace display geometry, written by the control plane at start.
+GEOMETRY="${N8CODE_DESKTOP_GEOMETRY:-1920x1080}"
+if [ -r /etc/n8code/desktop.conf ]; then
+  CONFIGURED=$(sed -n 's/^N8CODE_DESKTOP_GEOMETRY=//p' /etc/n8code/desktop.conf | head -1)
+  if [ -n "${CONFIGURED:-}" ]; then
+    GEOMETRY="$CONFIGURED"
+  fi
+fi
+case "$GEOMETRY" in
+  [0-9]*x[0-9]*) ;;
+  *) GEOMETRY="1920x1080" ;;
+esac
+
+INTERFACE="${N8CODE_KASMVNC_INTERFACE:-0.0.0.0}"
+args=(
+  -fg
+  -geometry "$GEOMETRY"
+  -depth 24
+  -SecurityTypes None
+  -select-de XFCE
+  -xstartup /home/dev/.vnc/xstartup
+  -interface "$INTERFACE"
+)
+exec /usr/bin/kasmvncserver :1 "${args[@]}"
+N8CODE_KASMVNC
+chmod 0755 /usr/local/bin/n8code-kasmvnc
+
+mkdir -p /etc/n8code
+if [ ! -f /etc/n8code/desktop.conf ]; then
+  cat > /etc/n8code/desktop.conf <<'N8CODE_DESKTOP_CONF'
+N8CODE_DESKTOP_GEOMETRY=1920x1080
+N8CODE_DESKTOP_CONF
+  chmod 0644 /etc/n8code/desktop.conf
+fi
+
+# KasmVNC's web login must match the desktop app. Older images baked an
+# unknown password because the bootstrap only created the file when missing.
+if command -v kasmvncpasswd >/dev/null 2>&1 && id -u dev >/dev/null 2>&1; then
+  printf 'n8codevnc\nn8codevnc\n' | runuser -u dev -- env HOME=/home/dev kasmvncpasswd -u dev -w || true
+fi
+
+# ---------------------------------------------------------------------------
+# xfdesktop keeper: the wallpaper/desktop-icons process can exit when KasmVNC
+# resizes the X screen; XFCE does not always restart it.
+# ---------------------------------------------------------------------------
+cat > /usr/local/bin/n8code-xfdesktop <<'N8CODE_XFDESKTOP'
+#!/bin/bash
+set -u
+export HOME=/home/dev
+export DISPLAY=:1
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [ -f /home/dev/.Xauthority ]; then
+  export XAUTHORITY=/home/dev/.Xauthority
+fi
+
+for _ in $(seq 1 30); do
+  if xdpyinfo >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+
+while true; do
+  if ! pgrep -u "$(id -u)" -x xfdesktop >/dev/null 2>&1; then
+    xfdesktop >/tmp/n8code-xfdesktop.log 2>&1 &
+  fi
+  sleep 5
+done
+N8CODE_XFDESKTOP
+chmod 0755 /usr/local/bin/n8code-xfdesktop
+
+# ---------------------------------------------------------------------------
+# systemd units: no artificial task cap, keeper enabled on demand
+# ---------------------------------------------------------------------------
+cat > /etc/systemd/system/n8code-kasmvnc.service <<'N8CODE_KASMVNC_UNIT'
+[Unit]
+Description=N8code KasmVNC desktop (XFCE)
+After=network.target
+
+[Service]
+Type=simple
+User=dev
+Environment=HOME=/home/dev
+Environment=DISPLAY=:1
+ExecStart=/usr/local/bin/n8code-kasmvnc
+Restart=always
+RestartSec=3
+TasksMax=infinity
+
+[Install]
+WantedBy=multi-user.target
+N8CODE_KASMVNC_UNIT
+
+cat > /etc/systemd/system/n8code-xfdesktop.service <<'N8CODE_XFDESKTOP_UNIT'
+[Unit]
+Description=N8code XFCE desktop keeper (xfdesktop)
+After=n8code-kasmvnc.service
+Wants=n8code-kasmvnc.service
+
+[Service]
+Type=simple
+User=dev
+Environment=HOME=/home/dev
+Environment=DISPLAY=:1
+ExecStart=/usr/local/bin/n8code-xfdesktop
+Restart=always
+RestartSec=3
+TasksMax=infinity
+
+[Install]
+WantedBy=multi-user.target
+N8CODE_XFDESKTOP_UNIT
+
+cat > /etc/systemd/system/n8code-novnc.service <<'N8CODE_NOVNC_UNIT'
+[Unit]
+Description=N8code noVNC fallback
+After=network.target n8code-kasmvnc.service
+
+[Service]
+Type=simple
+User=dev
+Environment=HOME=/home/dev
+ExecStart=/usr/local/bin/n8code-novnc
+Restart=on-failure
+RestartSec=3
+TasksMax=infinity
+
+[Install]
+WantedBy=multi-user.target
+N8CODE_NOVNC_UNIT
+
+cat > /etc/systemd/system/n8code-selkies.service <<'N8CODE_SELKIES_UNIT'
+[Unit]
+Description=N8code Selkies WebRTC desktop
+After=network.target n8code-kasmvnc.service
+
+[Service]
+Type=simple
+User=dev
+Environment=HOME=/home/dev
+Environment=DISPLAY=:1
+ExecStart=/usr/local/bin/n8code-selkies
+Restart=on-failure
+RestartSec=5
+TasksMax=infinity
+
+[Install]
+WantedBy=multi-user.target
+N8CODE_SELKIES_UNIT
+
+cat > /etc/systemd/system/n8code-opencode.service <<'N8CODE_OPENCODE_UNIT'
+[Unit]
+Description=N8code OpenCode API/TUI backend
+After=network.target
+
+[Service]
+Type=simple
+User=dev
+Environment=HOME=/home/dev
+WorkingDirectory=/home/dev/workspace
+ExecStart=/bin/bash -lc 'command -v opencode >/dev/null 2>&1 || exit 0; exec opencode serve --hostname 127.0.0.1 --port 4096'
+Restart=on-failure
+RestartSec=5
+TasksMax=infinity
+
+[Install]
+WantedBy=multi-user.target
+N8CODE_OPENCODE_UNIT
+
+# The whole XFCE session runs under n8code-kasmvnc.service. systemd's default
+# 15% cap is 153 tasks on a 1024-pid container, which breaks browsers and a
+# second transport. Remove the cap for services and the dev user slice.
+install -d -m 0755 /etc/systemd/system.conf.d /etc/systemd/logind.conf.d
+cat > /etc/systemd/system.conf.d/99-n8code-tasks.conf <<'N8CODE_SYSTEM_TASKS'
+[Manager]
+DefaultTasksMax=infinity
+N8CODE_SYSTEM_TASKS
+cat > /etc/systemd/logind.conf.d/99-n8code-tasks.conf <<'N8CODE_USER_TASKS'
+[Login]
+UserTasksMax=infinity
+N8CODE_USER_TASKS
+systemctl daemon-reexec 2>/dev/null || true
+systemctl daemon-reload
+
+# ---------------------------------------------------------------------------
+# Default XFCE wallpaper: without xfdesktop the X root is a flat colour, which
+# is what made the desktop look like it had no background image.
+# ---------------------------------------------------------------------------
+install -d -m 0700 -o dev -g dev /home/dev/.config/xfce4/xfconf/xfce-perchannel-xml 2>/dev/null || true
+if [ ! -f /home/dev/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml ]; then
+  cat > /home/dev/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml <<'N8CODE_DESKTOP_XML'
+<?xml version="1.0" encoding="UTF-8"?>
+
+<channel name="xfce4-desktop" version="1.0">
+  <property name="backdrop" type="empty">
+    <property name="screen0" type="empty">
+      <property name="monitorVNC-0" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/share/backgrounds/xfce/xfce-shapes.svg"/>
+        </property>
+        <property name="workspace1" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/share/backgrounds/xfce/xfce-shapes.svg"/>
+        </property>
+        <property name="workspace2" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/share/backgrounds/xfce/xfce-shapes.svg"/>
+        </property>
+        <property name="workspace3" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/share/backgrounds/xfce/xfce-shapes.svg"/>
+        </property>
+      </property>
+    </property>
+  </property>
+</channel>
+N8CODE_DESKTOP_XML
+  chown dev:dev /home/dev/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml 2>/dev/null || true
+fi
+
+# noVNC's Ubuntu package has no index.html; a browser refresh at "/" otherwise
+# shows "Directory listing for /" and requires clicking vnc.html. This is our
+# file, so rewrite it on every profile run (a package upgrade may remove it).
+cat > /usr/share/novnc/index.html <<'N8CODE_NOVNC_INDEX'
+<!doctype html>
+<meta charset="utf-8">
+<title>N8code noVNC</title>
+<script>location.replace("/vnc.html?autoconnect=1&resize=scale&reconnect=1&reconnect_delay=1000")</script>
+N8CODE_NOVNC_INDEX
+
+# light-locker locks the screen when the KasmVNC client disconnects and adds a
+# black overlay. Remove it from the session.
+if id -u dev >/dev/null 2>&1; then
+  pkill -u dev -x light-locker 2>/dev/null || true
+fi
+rm -f /etc/xdg/autostart/light-locker.desktop
+systemctl disable --now light-locker 2>/dev/null || true
+apt-get purge -y light-locker >/dev/null 2>&1 || true
+
+# xrdp: the container has no /dev/dri, so the Xorg backend cannot start. Use
+# TigerVNC's Xvnc backend and keep the local-only dev password from bootstrap.
+if [ -f /etc/xrdp/xrdp.ini ]; then
+  # Only the [Globals] listener uses 3389; the Xvnc session module must keep
+  # its dynamic port (-1). Older profiles rewrote every port= line, which made
+  # xrdp try to bind 3389 a second time and fail.
+  sed -i '0,/^port=.*/s//port=3389/' /etc/xrdp/xrdp.ini || true
+  sed -i '/^\[Xvnc\]/,/^\[/ s/^port=.*/port=-1/' /etc/xrdp/xrdp.ini || true
+  if grep -q '^\[Xorg\]' /etc/xrdp/xrdp.ini; then
+    # Remove the Xorg block so Xvnc is the first/default session module.
+    awk '
+      /^\[Xorg\]/ { skip=1; next }
+      /^\[/ { skip=0 }
+      !skip { print }
+    ' /etc/xrdp/xrdp.ini > /etc/xrdp/xrdp.ini.n8code
+    mv /etc/xrdp/xrdp.ini.n8code /etc/xrdp/xrdp.ini
+  fi
+fi
+systemctl disable xrdp xrdp-sesman 2>/dev/null || true
+
 
 # ---------------------------------------------------------------------------
 # Compatibility for images baked before the n8code rename. The current image
@@ -161,7 +568,7 @@ if [ ! -f /etc/n8code/agent.env ] && [ -f /etc/cloud9/agent.env ]; then
 fi
 
 # Keep the session launcher out of boot; the app starts it explicitly.
-systemctl disable n8code-kasmvnc n8code-novnc n8code-opencode 2>/dev/null || true
+systemctl disable n8code-kasmvnc n8code-xfdesktop n8code-novnc n8code-opencode 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # Logging: journald only, volatile, small
@@ -329,6 +736,7 @@ fi
 # ---------------------------------------------------------------------------
 SERVICES=(
   n8code-agent
+  cloud9-agent
   n8code-selkies
   xrdp
   xrdp-sesman
@@ -385,8 +793,20 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Restart noVNC only if the desktop is already running
+# Restart the desktop only if it is already running, so the new KasmVNC
+# HTTP/password/geometry settings take effect. The start hook applies this
+# before the desktop starts, so a normal workspace start does not restart it.
 # ---------------------------------------------------------------------------
+if systemctl is-active --quiet n8code-kasmvnc 2>/dev/null; then
+  systemctl restart n8code-kasmvnc 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    if ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE '[:.]6080$'; then
+      break
+    fi
+    sleep 1
+  done
+  systemctl restart n8code-xfdesktop 2>/dev/null || true
+fi
 if systemctl is-active --quiet n8code-novnc 2>/dev/null; then
   systemctl restart n8code-novnc 2>/dev/null || true
 fi

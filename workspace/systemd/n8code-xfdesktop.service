@@ -1,0 +1,17 @@
+[Unit]
+Description=N8code XFCE desktop keeper (xfdesktop)
+After=n8code-kasmvnc.service
+Wants=n8code-kasmvnc.service
+
+[Service]
+Type=simple
+User=dev
+Environment=HOME=/home/dev
+Environment=DISPLAY=:1
+ExecStart=/usr/local/bin/n8code-xfdesktop
+Restart=always
+RestartSec=3
+TasksMax=infinity
+
+[Install]
+WantedBy=multi-user.target

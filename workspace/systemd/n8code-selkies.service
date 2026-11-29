@@ -10,6 +10,7 @@ Environment=DISPLAY=:1
 ExecStart=/usr/local/bin/n8code-selkies
 Restart=on-failure
 RestartSec=5
+TasksMax=infinity
 
 [Install]
 WantedBy=multi-user.target

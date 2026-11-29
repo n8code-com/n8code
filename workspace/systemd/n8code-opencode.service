@@ -12,6 +12,7 @@ WorkingDirectory=/home/dev/workspace
 ExecStart=/bin/bash -lc 'command -v opencode >/dev/null 2>&1 || exit 0; exec opencode serve --hostname 127.0.0.1 --port 4096'
 Restart=on-failure
 RestartSec=5
+TasksMax=infinity
 
 [Install]
 WantedBy=multi-user.target
