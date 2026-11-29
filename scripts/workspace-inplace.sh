@@ -22,6 +22,12 @@ VERSION="${N8CODE_PROFILE_VERSION:-2026.11.30-desktop}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
 
+# xrdp uses the same local dev password as the desktop app. Older workspaces
+# were created with the old cloud9 password, so reset it idempotently.
+if id -u dev >/dev/null 2>&1; then
+  echo 'dev:n8code' | chpasswd || true
+fi
+
 # ---------------------------------------------------------------------------
 # noVNC: wait for the X display and supervise x11vnc
 # ---------------------------------------------------------------------------
