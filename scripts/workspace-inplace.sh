@@ -136,6 +136,30 @@ esac
 N8CODE_SESSION
 chmod 0755 /usr/local/bin/n8code-session
 
+# ---------------------------------------------------------------------------
+# Compatibility for images baked before the n8code rename. The current image
+# still has cloud9-* units and /usr/local/bin/cloud9-* helpers. Alias the new
+# names to the old ones so this profile can migrate a running workspace without
+# a rebake; new images install the n8code-* files directly.
+# ---------------------------------------------------------------------------
+for helper in kasmvnc novnc selkies session; do
+  if [ -x "/usr/local/bin/n8code-${helper}" ]; then
+    ln -sf "/usr/local/bin/n8code-${helper}" "/usr/local/bin/cloud9-${helper}"
+  fi
+done
+for unit in kasmvnc novnc selkies opencode agent; do
+  if [ -f "/etc/systemd/system/cloud9-${unit}.service" ] && \
+     [ ! -e "/etc/systemd/system/n8code-${unit}.service" ]; then
+    ln -s "/etc/systemd/system/cloud9-${unit}.service" \
+      "/etc/systemd/system/n8code-${unit}.service"
+  fi
+done
+systemctl daemon-reload
+if [ ! -f /etc/n8code/agent.env ] && [ -f /etc/cloud9/agent.env ]; then
+  install -d -m 0755 /etc/n8code
+  cp /etc/cloud9/agent.env /etc/n8code/agent.env
+fi
+
 # Keep the session launcher out of boot; the app starts it explicitly.
 systemctl disable n8code-kasmvnc n8code-novnc n8code-opencode 2>/dev/null || true
 

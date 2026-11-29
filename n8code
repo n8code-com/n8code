@@ -48,9 +48,13 @@ EOF
 
 run_status() {
   [ "$(id -u)" -eq 0 ] || die "Run as root: sudo n8code status"
-  if [ -f "$HOST_ENV" ]; then
-    echo "Host configuration: $HOST_ENV"
-    cat "$HOST_ENV"
+  local host_env="$HOST_ENV"
+  if [ ! -f "$host_env" ] && [ -f /etc/cloud9/host.env ]; then
+    host_env=/etc/cloud9/host.env
+  fi
+  if [ -f "$host_env" ]; then
+    echo "Host configuration: $host_env"
+    cat "$host_env"
   else
     echo "No $HOST_ENV found; this host has not been installed with n8code."
   fi
@@ -63,15 +67,23 @@ run_status() {
 
 run_update() {
   [ "$(id -u)" -eq 0 ] || die "Run as root: sudo n8code update"
-  [ -f "$HOST_ENV" ] || die "No $HOST_ENV found. Install this host first."
+  local host_env="$HOST_ENV"
+  if [ ! -f "$host_env" ] && [ -f /etc/cloud9/host.env ]; then
+    host_env=/etc/cloud9/host.env
+  fi
+  [ -f "$host_env" ] || die "No $HOST_ENV found. Install this host first."
   # shellcheck disable=SC1090
-  . "$HOST_ENV"
+  . "$host_env"
+  # Normalize the pre-rename host.env keys.
+  N8CODE_IMAGE="${N8CODE_IMAGE:-${CLOUD9_IMAGE:-n8code-workspace}}"
+  N8CODE_PROFILE="${N8CODE_PROFILE:-${CLOUD9_PROFILE:-n8code-ws}}"
+  N8CODE_SSH_USER="${N8CODE_SSH_USER:-${CLOUD9_SSH_USER:-n8code}}"
   INSTALLER_URL="${N8CODE_INSTALLER_URL:-$INSTALLER_URL}"
   local image_file="${N8CODE_IMAGE_FILE:-$IMAGE_PATH}"
   if [ ! -f "$image_file" ] && [ -f /var/lib/cloud9/cloud9-workspace.tar.gz ]; then
     image_file="/var/lib/cloud9/cloud9-workspace.tar.gz"
   fi
-  local key_file="/home/${N8CODE_SSH_USER:-n8code}/.ssh/authorized_keys"
+  local key_file="/home/${N8CODE_SSH_USER}/.ssh/authorized_keys"
   if [ ! -s "$key_file" ] && [ -s /home/cloud9/.ssh/authorized_keys ]; then
     key_file="/home/cloud9/.ssh/authorized_keys"
   fi
@@ -83,8 +95,8 @@ run_update() {
   args+=(--image-name "${N8CODE_IMAGE:-n8code-workspace}")
   args+=(--profile "${N8CODE_PROFILE:-n8code-ws}")
   args+=(--ssh-user "${N8CODE_SSH_USER:-n8code}")
-  if [ -n "${N8CODE_ADMIN_CIDR:-}" ]; then
-    args+=(--admin-cidr "$N8CODE_ADMIN_CIDR")
+  if [ -n "${N8CODE_ADMIN_CIDR:-${CLOUD9_ADMIN_CIDR:-}}" ]; then
+    args+=(--admin-cidr "${N8CODE_ADMIN_CIDR:-${CLOUD9_ADMIN_CIDR:-}}")
   fi
   bash "$INSTALLER_PATH" "${args[@]}"
   rm -f "$INSTALLER_PATH"
