@@ -1,4 +1,10 @@
-# n8code public engine
+<p align="center">
+  <img src="assets/logo-512.png" width="88" height="88" alt="n8code">
+</p>
+
+<h1 align="center">n8code public engine</h1>
+
+<p align="center"><sub>The host and workspace engine behind <a href="https://n8code.com">n8code</a></sub></p>
 
 This repository contains the public host and workspace engine for
 [n8code](https://n8code.com): the installer, the Incus host profile, the
