@@ -3,7 +3,7 @@
 # /usr/local/bin/n8code-android.
 #
 # The emulator itself is always headless. Two viewers exist:
-#   panel   Xvfb :2 + scrcpy + x11vnc + websockify (tunnelled as 16082 -> 6082)
+#   panel   KasmVNC :2 + scrcpy (tunnelled as 16082 -> 6082)
 #   desktop scrcpy window on the normal XFCE display :1
 #
 # Everything runs as the dev user. The script re-executes itself through
@@ -18,9 +18,7 @@ LOG_DIR="$STATE_DIR/logs"
 PANEL_DISPLAY=":2"
 PANEL_WIDTH=540
 PANEL_HEIGHT=1200
-PANEL_VNC_PORT=5902
 PANEL_WEB_PORT=6082
-PANEL_LOCAL_PORT=16082
 DESKTOP_DISPLAY=":1"
 
 if [ "$(id -u)" -eq 0 ]; then
@@ -44,6 +42,12 @@ SCRCPY="/opt/scrcpy/scrcpy"
 ADB="$ANDROID_HOME/platform-tools/adb"
 EMULATOR="$ANDROID_HOME/emulator/emulator"
 AVD_CONFIG="$HOME/.android/avd/$AVD_NAME.avd/config.ini"
+# Images baked before the n8code rename used the cloud9 AVD. Keep old
+# workspaces working until the image/profile creates the n8code AVD.
+if [ ! -f "$AVD_CONFIG" ] && [ -f "$HOME/.android/avd/cloud9.avd/config.ini" ]; then
+  AVD_NAME="cloud9"
+  AVD_CONFIG="$HOME/.android/avd/cloud9.avd/config.ini"
+fi
 EMULATOR_PID="$STATE_DIR/emulator.pid"
 MODE_FILE="$STATE_DIR/mode"
 
@@ -200,22 +204,36 @@ ensure_reverse() {
   "$ADB" -s "$serial" reverse tcp:8081 tcp:8081 >/dev/null 2>&1 || true
 }
 
-ensure_display() {
-  local display="$1"
-  if xdpyinfo -display "$display" >/dev/null 2>&1; then
+ensure_panel_kasmvnc() {
+  if port_open "$PANEL_WEB_PORT"; then
     return 0
   fi
-  command -v Xvfb >/dev/null 2>&1 || return 1
-  nohup Xvfb "$display" -screen 0 "${PANEL_WIDTH}x${PANEL_HEIGHT}x24" -nolisten tcp \
-    >>"$LOG_DIR/xvfb.log" 2>&1 &
-  printf '%s\n' "$!" >"$STATE_DIR/xvfb.pid"
-  local deadline=$((SECONDS + 15))
+  # Clear a stale viewer from an older image (Xvfb + x11vnc + websockify) or a
+  # previous KasmVNC attempt before taking display :2.
+  stop_pid "$STATE_DIR/x11vnc.pid"
+  stop_pid "$STATE_DIR/websockify.pid"
+  stop_pid "$STATE_DIR/xvfb.pid"
+  stop_pid "$STATE_DIR/kasmvnc-panel.pid"
+  nohup kasmvncserver "$PANEL_DISPLAY" \
+    -fg \
+    -geometry "${PANEL_WIDTH}x${PANEL_HEIGHT}" \
+    -depth 24 \
+    -SecurityTypes None \
+    -disableBasicAuth \
+    -select-de XFCE \
+    -interface 0.0.0.0 \
+    -websocketPort "$PANEL_WEB_PORT" \
+    -noxstartup \
+    >>"$LOG_DIR/kasmvnc-panel.log" 2>&1 &
+  printf '%s\n' "$!" >"$STATE_DIR/kasmvnc-panel.pid"
+  local deadline=$((SECONDS + 20))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    if xdpyinfo -display "$display" >/dev/null 2>&1; then
+    if port_open "$PANEL_WEB_PORT" && xdpyinfo -display "$PANEL_DISPLAY" >/dev/null 2>&1; then
       return 0
     fi
-    sleep 1
+    sleep 0.5
   done
+  log "KasmVNC did not open $PANEL_DISPLAY on port $PANEL_WEB_PORT"
   return 1
 }
 
@@ -228,10 +246,7 @@ start_panel_viewer() {
     log "scrcpy is not installed in this workspace image"
     return 1
   }
-  ensure_display "$PANEL_DISPLAY" || {
-    log "could not start Xvfb on $PANEL_DISPLAY"
-    return 1
-  }
+  ensure_panel_kasmvnc || return 1
 
   if ! pid_alive "$STATE_DIR/scrcpy-panel.pid"; then
     DISPLAY="$PANEL_DISPLAY" nohup "$SCRCPY" \
@@ -247,23 +262,13 @@ start_panel_viewer() {
       >>"$LOG_DIR/scrcpy-panel.log" 2>&1 &
     printf '%s\n' "$!" >"$STATE_DIR/scrcpy-panel.pid"
   fi
-  sleep 2
+  for _ in 1 2 3 4 5; do
+    pid_alive "$STATE_DIR/scrcpy-panel.pid" || break
+    sleep 0.2
+  done
   if ! pid_alive "$STATE_DIR/scrcpy-panel.pid"; then
     log "scrcpy failed to start: $(tail -n 3 "$LOG_DIR/scrcpy-panel.log" 2>/dev/null | tr '\n' ' ')"
     return 1
-  fi
-
-  if ! port_open "$PANEL_VNC_PORT"; then
-    nohup x11vnc -display "$PANEL_DISPLAY" -localhost -nopw -forever -shared \
-      -rfbport "$PANEL_VNC_PORT" -o "$LOG_DIR/x11vnc.log" \
-      >>"$LOG_DIR/x11vnc.log" 2>&1 &
-    printf '%s\n' "$!" >"$STATE_DIR/x11vnc.pid"
-  fi
-
-  if ! port_open "$PANEL_WEB_PORT"; then
-    nohup websockify --web=/usr/share/novnc "0.0.0.0:$PANEL_WEB_PORT" "127.0.0.1:$PANEL_VNC_PORT" \
-      >>"$LOG_DIR/websockify.log" 2>&1 &
-    printf '%s\n' "$!" >"$STATE_DIR/websockify.pid"
   fi
 
   local deadline=$((SECONDS + 15))
@@ -312,7 +317,10 @@ start_desktop_viewer() {
       >>"$LOG_DIR/scrcpy-desktop.log" 2>&1 &
     printf '%s\n' "$!" >"$STATE_DIR/scrcpy-desktop.pid"
   fi
-  sleep 2
+  for _ in 1 2 3 4 5; do
+    pid_alive "$STATE_DIR/scrcpy-desktop.pid" || break
+    sleep 0.2
+  done
   if ! pid_alive "$STATE_DIR/scrcpy-desktop.pid"; then
     log "scrcpy failed to start: $(tail -n 3 "$LOG_DIR/scrcpy-desktop.log" 2>/dev/null | tr '\n' ' ')"
     return 1
@@ -324,6 +332,8 @@ start_desktop_viewer() {
 stop_viewers() {
   stop_pid "$STATE_DIR/scrcpy-panel.pid"
   stop_pid "$STATE_DIR/scrcpy-desktop.pid"
+  stop_pid "$STATE_DIR/kasmvnc-panel.pid"
+  # Older images used Xvfb + x11vnc + websockify for the panel viewer.
   stop_pid "$STATE_DIR/x11vnc.pid"
   stop_pid "$STATE_DIR/websockify.pid"
   stop_pid "$STATE_DIR/xvfb.pid"
@@ -364,8 +374,8 @@ cmd_status() {
     "$running" "$booted" "$(json_string_or_null "$serial")" \
     "$(json_string_or_null "$mode")" "$(json_string_or_null "$api")"
   if [ "$panel" = "true" ]; then
-    printf '"panelReady":true,"panelUrl":"http://127.0.0.1:%s/vnc.html?autoconnect=1&resize=scale&reconnect=1&show_dot=1",' \
-      "$PANEL_LOCAL_PORT"
+    printf '"panelReady":true,"panelUrl":"http://127.0.0.1:%s/?autoconnect=1&resize=remote&reconnect=1",' \
+      "$PANEL_WEB_PORT"
   else
     printf '"panelReady":false,"panelUrl":null,'
   fi

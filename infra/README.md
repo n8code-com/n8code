@@ -15,18 +15,19 @@ plane, not copied into the host installer. See `AGENTS.md` and `plans/README.md`
 | In-place workspace profile | `scripts/workspace-inplace.sh` |
 | Project checkpoint runtime | `scripts/workspace-checkpoint-runtime.sh` |
 | Lean session launcher | `images/workspace/config/n8code-session.sh` |
-| noVNC backend | `images/workspace/config/n8code-novnc.sh` |
+| KasmVNC desktop | `images/workspace/config/n8code-kasmvnc.sh` |
 | Android AVD runtime helper | `scripts/workspace-android.sh` |
 | Android SDK/AVD image bake | `scripts/workspace-android-bake.sh` |
 | Stable image manifest | `data/stable-image.json` (gitignored, host-local) |
 | Exported image | `data/n8code-workspace.tar.gz` (gitignored, ~4.1 GB) |
 
 The current stable image is `n8code-workspace` fingerprint
-`7d6b6038c120…`, version `2026.11.30-desktop`. It bakes the Android SDK 35,
-emulator, the `n8code` AVD and scrcpy 5.0.1 in addition to the lean Phase 1
-profile, and installs Firefox 161.0 from the Mozilla deb repository,
+`78d4bb09f798…`, version `2026.12.01-kasmvnc`. It removes noVNC, xrdp and
+Selkies and makes KasmVNC the only desktop transport. It still bakes the Android
+SDK 35, emulator, the `n8code` AVD and scrcpy 5.0.1 in addition to the lean
+Phase 1 profile, and installs Firefox 161.0 from the Mozilla deb repository,
 `xdg-utils`, a display-aware `/usr/local/bin/xdg-open` wrapper and Firefox
-policies. The in-place profile marker is also `2026.11.30-desktop`; the control
+policies. The in-place profile marker is also `2026.12.01-kasmvnc`; the control
 plane installs `/usr/local/bin/n8code-android` on start for workspaces that
 predate the image, and applies the browser profile when Firefox or the wrapper
 is missing. Hosts without `/dev/kvm` keep the image but run the AVD only in
@@ -128,27 +129,26 @@ The Firefox bake keeps the Android AVD baseline; do not re-run the 6 GB Android
 bake unless the Android SDK itself changed. The checkpoint runtime is installed
 by the control plane on workspace start, not by the image.
 
-### Desktop transports (profile `2026.11.30-desktop`)
+### Desktop transport (KasmVNC only)
 
-The profile fixes the desktop stack inside the image:
+The profile ships one desktop transport:
 
 - KasmVNC serves HTTP inside the SSH tunnel (`require_ssl: false`), binds
   `0.0.0.0` on the private Incus network, and reads
   `/etc/n8code/desktop.conf` for the geometry.
 - The bootstrap/profile always resets `/home/dev/.kasmpasswd` to `n8codevnc`;
   older images had an unknown baked password and returned 401.
-- noVNC ships an `index.html` redirect to
-  `/vnc.html?autoconnect=1&resize=scale&reconnect=1`, and `x11vnc` runs with
-  `-xrandr`.
 - `n8code-xfdesktop.service` keeps `xfdesktop` alive and the default
   `xfce4-desktop.xml` supplies the VNC-0 backdrop.
 - `DefaultTasksMax=infinity`, `UserTasksMax=infinity` and per-unit
   `TasksMax=infinity` remove the 153-task systemd cap that killed desktop apps.
 - light-locker is removed.
-- xrdp uses the Xvnc backend; `[Xorg]` is removed and only `[Globals]` listens
-  on 3389.
-- `n8code-session start <transport>` starts only the selected stack; xrdp
-  stops KasmVNC/noVNC.
+- noVNC, xrdp, Selkies and the web preview are deleted from the image. The
+  Android AVD panel uses a second KasmVNC instance on display `:2`, not noVNC.
+- `n8code-session start` starts KasmVNC only; `stop` and `status` cover the
+  KasmVNC, xfdesktop and OpenCode units. The control plane calls the launcher
+  automatically for a running workspace when the Desktop component is present;
+  the unit itself stays disabled at boot.
 
 Rebuild/publish as usual, export, update `data/stable-image.json`, and roll
 both hosts. The image profile fix also reaches existing workspaces through

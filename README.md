@@ -50,8 +50,10 @@ sudo n8code update
 ```
 
 `update` re-fetches `install-host.sh`, re-applies the profile, units, image
-alias and SSH user, and preserves existing workspaces. The settings are read
-from `/etc/n8code/host.env`.
+alias and SSH user, and preserves existing workspaces. The golden image is
+imported only when the tarball sha256 differs from the active alias, so
+unchanged hosts skip the 4 GB import. The settings are read from
+`/etc/n8code/host.env`.
 
 Hosts that only expose the key-only `incus-admin` user can run the same command
 without root:

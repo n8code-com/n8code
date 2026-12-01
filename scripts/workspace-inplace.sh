@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # N8code workspace in-place profile update.
 #
-# Phase 1 (conservative): one noVNC transport, no Incus agent, no printing,
+# Phase 1 (conservative): one KasmVNC desktop, no Incus agent, no printing,
 # mDNS, crash reporting, unattended upgrades or desktop-indexing extras.
 # Agent CLIs are installed on demand, so the image-baked opencode is removed.
 # Idempotent; safe to run on an existing workspace while the desktop is up.
@@ -17,48 +17,11 @@
 # image, update data/stable-image.json, and roll both OVH and Contabo.
 # Control-plane fixes belong in apps/api, not here.
 set -u
+export DEBIAN_FRONTEND=noninteractive
 
-VERSION="${N8CODE_PROFILE_VERSION:-2026.11.30-desktop}"
+VERSION="${N8CODE_PROFILE_VERSION:-2026.12.01-kasmvnc}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
-
-# xrdp uses the same local dev password as the desktop app. Older workspaces
-# were created with the old cloud9 password, so reset it idempotently.
-if id -u dev >/dev/null 2>&1; then
-  echo 'dev:n8code' | chpasswd || true
-fi
-
-# ---------------------------------------------------------------------------
-# noVNC: wait for the X display and supervise x11vnc
-# ---------------------------------------------------------------------------
-cat > /usr/local/bin/n8code-novnc <<'N8CODE_NOVNC'
-#!/bin/bash
-set -u
-export HOME=/home/dev
-export DISPLAY=:1
-
-for _ in $(seq 1 30); do
-  if xdpyinfo -display :1 >/dev/null 2>&1; then
-    break
-  fi
-  sleep 1
-done
-
-(
-  while true; do
-    # -xrandr lets the noVNC client resize the X display to the panel size
-    # (resize=remote) instead of showing a fixed 1920x1080 canvas.
-    x11vnc -display :1 -localhost -nopw -forever -shared -xrandr \
-      -rfbport 5900 -o /home/dev/.vnc/x11vnc.log
-    sleep 2
-  done
-) &
-X11VNC_SUPERVISOR=$!
-trap 'kill "$X11VNC_SUPERVISOR" 2>/dev/null || true' EXIT
-
-exec websockify --web=/usr/share/novnc 0.0.0.0:6081 127.0.0.1:5900
-N8CODE_NOVNC
-chmod 0755 /usr/local/bin/n8code-novnc
 
 # ---------------------------------------------------------------------------
 # Agent CLIs: installed on demand, never baked into the image
@@ -73,35 +36,29 @@ if command -v opencode >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------------------
-# Session launcher: start only the selected transport
+# Session launcher: start KasmVNC
 # ---------------------------------------------------------------------------
 cat > /usr/local/bin/n8code-session <<'N8CODE_SESSION'
 #!/usr/bin/env bash
 # N8code desktop session launcher.
 #
 # Usage:
-#   n8code-session start [auto|kasmvnc|novnc|xrdp|selkies|web-preview|legacy|all]
+#   n8code-session start
 #   n8code-session stop
 #   n8code-session status
 #
-# Only the selected transport is started. Switching to xrdp stops the KasmVNC
-# stack (xrdp runs its own Xvnc session); switching back starts it again.
-# `start` with no transport keeps the old KasmVNC + noVNC behaviour so an older
-# desktop build can still open the default transport.
+# KasmVNC is the only desktop transport. `start` is idempotent and any legacy
+# argument is ignored so an older desktop build still starts the one desktop.
 set -uo pipefail
 
 ALL_UNITS=(
   n8code-kasmvnc
   n8code-xfdesktop
-  n8code-novnc
-  n8code-selkies
   n8code-opencode
-  xrdp
-  xrdp-sesman
 )
 
 usage() {
-  echo "usage: n8code-session start [auto|kasmvnc|novnc|xrdp|selkies|web-preview|legacy|all] | stop | status" >&2
+  echo "usage: n8code-session start | stop | status" >&2
   exit 2
 }
 
@@ -145,104 +102,12 @@ start_kasmvnc() {
   return 0
 }
 
-start_novnc() {
-  start_kasmvnc || return 1
-  systemctl start n8code-novnc || {
-    log "n8code-novnc failed to start"
-    return 1
-  }
-  if ! wait_for_port 6081 20; then
-    log "noVNC (websockify) did not open port 6081"
-    return 1
-  fi
-  return 0
-}
-
-start_xrdp() {
-  # xrdp starts its own Xvnc on display :10; it does not need KasmVNC.
-  systemctl start xrdp-sesman 2>/dev/null || true
-  systemctl start xrdp || {
-    log "xrdp failed to start"
-    systemctl --no-pager --lines=20 status xrdp xrdp-sesman 2>/dev/null || true
-    return 1
-  }
-  if ! wait_for_port 3389 20; then
-    log "xrdp did not open port 3389"
-    systemctl --no-pager --lines=20 status xrdp xrdp-sesman 2>/dev/null || true
-    return 1
-  fi
-  return 0
-}
-
-start_selkies() {
-  start_kasmvnc || return 1
-  systemctl start n8code-selkies 2>/dev/null || true
-  return 0
-}
-
-stop_other_transports() {
-  local keep="$1"
-  if [ "$keep" != "novnc" ]; then
-    systemctl stop n8code-novnc 2>/dev/null || true
-  fi
-  if [ "$keep" != "selkies" ]; then
-    systemctl stop n8code-selkies 2>/dev/null || true
-  fi
-  if [ "$keep" != "xrdp" ]; then
-    systemctl stop xrdp xrdp-sesman 2>/dev/null || true
-  fi
-  if [ "$keep" != "kasmvnc" ] && [ "$keep" != "novnc" ] && [ "$keep" != "selkies" ]; then
-    systemctl stop n8code-xfdesktop 2>/dev/null || true
-    systemctl stop n8code-kasmvnc 2>/dev/null || true
-  fi
-}
-
 case "${1:-}" in
   start)
-    transport="${2:-legacy}"
-    case "$transport" in
-      legacy|all)
-        stop_other_transports "novnc"
-        start_novnc || exit 1
-        ;;
-      auto|kasmvnc)
-        stop_other_transports "kasmvnc"
-        start_kasmvnc || exit 1
-        ;;
-      novnc)
-        stop_other_transports "novnc"
-        start_novnc || exit 1
-        ;;
-      xrdp)
-        stop_other_transports "xrdp"
-        start_xrdp || exit 1
-        ;;
-      selkies)
-        stop_other_transports "selkies"
-        start_selkies || exit 1
-        ;;
-      web-preview)
-        # Not a desktop; the Browser panel opens the forwarded dev server.
-        stop_other_transports "none"
-        ;;
-      *)
-        usage
-        ;;
-    esac
-    ;;
-  start-all)
-    systemctl start n8code-kasmvnc
-    wait_for_port 6080 30 || log "KasmVNC did not open port 6080"
-    systemctl start n8code-xfdesktop 2>/dev/null || true
-    start_opencode
-    for unit in n8code-novnc n8code-selkies xrdp xrdp-sesman; do
-      systemctl start "$unit" 2>/dev/null || true
-    done
+    start_kasmvnc || exit 1
     ;;
   stop)
-    for unit in "${ALL_UNITS[@]}"; do
-      systemctl stop "$unit" 2>/dev/null || true
-    done
+    systemctl stop "${ALL_UNITS[@]}" 2>/dev/null || true
     ;;
   status)
     systemctl --no-pager --lines=0 status "${ALL_UNITS[@]}" || true
@@ -397,43 +262,6 @@ TasksMax=infinity
 WantedBy=multi-user.target
 N8CODE_XFDESKTOP_UNIT
 
-cat > /etc/systemd/system/n8code-novnc.service <<'N8CODE_NOVNC_UNIT'
-[Unit]
-Description=N8code noVNC fallback
-After=network.target n8code-kasmvnc.service
-
-[Service]
-Type=simple
-User=dev
-Environment=HOME=/home/dev
-ExecStart=/usr/local/bin/n8code-novnc
-Restart=on-failure
-RestartSec=3
-TasksMax=infinity
-
-[Install]
-WantedBy=multi-user.target
-N8CODE_NOVNC_UNIT
-
-cat > /etc/systemd/system/n8code-selkies.service <<'N8CODE_SELKIES_UNIT'
-[Unit]
-Description=N8code Selkies WebRTC desktop
-After=network.target n8code-kasmvnc.service
-
-[Service]
-Type=simple
-User=dev
-Environment=HOME=/home/dev
-Environment=DISPLAY=:1
-ExecStart=/usr/local/bin/n8code-selkies
-Restart=on-failure
-RestartSec=5
-TasksMax=infinity
-
-[Install]
-WantedBy=multi-user.target
-N8CODE_SELKIES_UNIT
-
 cat > /etc/systemd/system/n8code-opencode.service <<'N8CODE_OPENCODE_UNIT'
 [Unit]
 Description=N8code OpenCode API/TUI backend
@@ -509,16 +337,6 @@ N8CODE_DESKTOP_XML
   chown dev:dev /home/dev/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml 2>/dev/null || true
 fi
 
-# noVNC's Ubuntu package has no index.html; a browser refresh at "/" otherwise
-# shows "Directory listing for /" and requires clicking vnc.html. This is our
-# file, so rewrite it on every profile run (a package upgrade may remove it).
-cat > /usr/share/novnc/index.html <<'N8CODE_NOVNC_INDEX'
-<!doctype html>
-<meta charset="utf-8">
-<title>N8code noVNC</title>
-<script>location.replace("/vnc.html?autoconnect=1&resize=scale&reconnect=1&reconnect_delay=1000")</script>
-N8CODE_NOVNC_INDEX
-
 # light-locker locks the screen when the KasmVNC client disconnects and adds a
 # black overlay. Remove it from the session.
 if id -u dev >/dev/null 2>&1; then
@@ -526,28 +344,22 @@ if id -u dev >/dev/null 2>&1; then
 fi
 rm -f /etc/xdg/autostart/light-locker.desktop
 systemctl disable --now light-locker 2>/dev/null || true
-apt-get purge -y light-locker >/dev/null 2>&1 || true
 
-# xrdp: the container has no /dev/dri, so the Xorg backend cannot start. Use
-# TigerVNC's Xvnc backend and keep the local-only dev password from bootstrap.
-if [ -f /etc/xrdp/xrdp.ini ]; then
-  # Only the [Globals] listener uses 3389; the Xvnc session module must keep
-  # its dynamic port (-1). Older profiles rewrote every port= line, which made
-  # xrdp try to bind 3389 a second time and fail.
-  sed -i '0,/^port=.*/s//port=3389/' /etc/xrdp/xrdp.ini || true
-  sed -i '/^\[Xvnc\]/,/^\[/ s/^port=.*/port=-1/' /etc/xrdp/xrdp.ini || true
-  if grep -q '^\[Xorg\]' /etc/xrdp/xrdp.ini; then
-    # Remove the Xorg block so Xvnc is the first/default session module.
-    awk '
-      /^\[Xorg\]/ { skip=1; next }
-      /^\[/ { skip=0 }
-      !skip { print }
-    ' /etc/xrdp/xrdp.ini > /etc/xrdp/xrdp.ini.n8code
-    mv /etc/xrdp/xrdp.ini.n8code /etc/xrdp/xrdp.ini
-  fi
-fi
-systemctl disable xrdp xrdp-sesman 2>/dev/null || true
-
+# Removed desktop transports: delete the old packages, helpers and units from
+# existing workspaces. KasmVNC is the only desktop.
+systemctl disable --now xrdp xrdp-sesman n8code-novnc n8code-selkies 2>/dev/null || true
+rm -f /usr/local/bin/n8code-novnc /usr/local/bin/cloud9-novnc \
+  /usr/local/bin/n8code-selkies /usr/local/bin/cloud9-selkies
+rm -f /etc/systemd/system/n8code-novnc.service /etc/systemd/system/cloud9-novnc.service \
+  /etc/systemd/system/n8code-selkies.service /etc/systemd/system/cloud9-selkies.service
+systemctl daemon-reload
+# One apt transaction for every removed desktop method, including the
+# tigervnc/xorgxrdp/python-novnc packages the old metapackages left behind.
+apt-get purge -y light-locker \
+  novnc websockify x11vnc xrdp python3-novnc python3-websockify \
+  xorgxrdp pipewire-module-xrdp libpipewire-0.3-modules-xrdp \
+  tigervnc-standalone-server tigervnc-common tigervnc-tools >/dev/null 2>&1 || true
+rm -rf /usr/share/novnc
 
 # ---------------------------------------------------------------------------
 # Compatibility for images baked before the n8code rename. The current image
@@ -555,12 +367,12 @@ systemctl disable xrdp xrdp-sesman 2>/dev/null || true
 # names to the old ones so this profile can migrate a running workspace without
 # a rebake; new images install the n8code-* files directly.
 # ---------------------------------------------------------------------------
-for helper in kasmvnc novnc selkies session; do
+for helper in kasmvnc session; do
   if [ -x "/usr/local/bin/n8code-${helper}" ]; then
     ln -sf "/usr/local/bin/n8code-${helper}" "/usr/local/bin/cloud9-${helper}"
   fi
 done
-for unit in kasmvnc novnc selkies opencode agent; do
+for unit in kasmvnc opencode agent; do
   if [ -f "/etc/systemd/system/cloud9-${unit}.service" ] && \
      [ ! -e "/etc/systemd/system/n8code-${unit}.service" ]; then
     ln -s "/etc/systemd/system/cloud9-${unit}.service" \
@@ -574,7 +386,7 @@ if [ ! -f /etc/n8code/agent.env ] && [ -f /etc/cloud9/agent.env ]; then
 fi
 
 # Keep the session launcher out of boot; the app starts it explicitly.
-systemctl disable n8code-kasmvnc n8code-xfdesktop n8code-novnc n8code-opencode 2>/dev/null || true
+systemctl disable n8code-kasmvnc n8code-xfdesktop n8code-opencode 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # Logging: journald only, volatile, small
@@ -744,6 +556,7 @@ SERVICES=(
   n8code-agent
   cloud9-agent
   n8code-selkies
+  n8code-novnc
   xrdp
   xrdp-sesman
   cups
@@ -762,11 +575,9 @@ SERVICES=(
   upower
   bluetooth
 )
-for unit in "${SERVICES[@]}"; do
-  systemctl disable --now "$unit" 2>/dev/null || true
-done
+# One transaction instead of one D-Bus round-trip per unit.
+systemctl disable --now "${SERVICES[@]}" 2>/dev/null || true
 systemctl disable --now cups.socket avahi-daemon.socket 2>/dev/null || true
-
 # Mask the socket/D-Bus-activated services so they cannot come back on demand.
 # systemd-networkd owns eth0 in the Incus workspace; NetworkManager is
 # unmanaged and unnecessary. Unmask if printing, mDNS or a desktop disk UI is
@@ -812,9 +623,6 @@ if systemctl is-active --quiet n8code-kasmvnc 2>/dev/null; then
     sleep 1
   done
   systemctl restart n8code-xfdesktop 2>/dev/null || true
-fi
-if systemctl is-active --quiet n8code-novnc 2>/dev/null; then
-  systemctl restart n8code-novnc 2>/dev/null || true
 fi
 
 # ---------------------------------------------------------------------------

@@ -327,8 +327,10 @@ fi
 # ---------------------------------------------------------------------------
 # Golden image
 # ---------------------------------------------------------------------------
+CURRENT_FP=""
 if incus image alias list --format csv | cut -d, -f1 | grep -qx "$IMAGE_NAME"; then
-  log "Image alias ${IMAGE_NAME} already exists"
+  CURRENT_FP="$(incus image alias list --format csv | awk -F, -v n="$IMAGE_NAME" '$1==n{print $2; exit}')"
+  log "Image alias ${IMAGE_NAME} already exists (${CURRENT_FP:0:12})"
 elif incus image alias list --format csv | cut -d, -f1 | grep -qx "cloud9-workspace"; then
   # Rename compatibility: reuse the fingerprint imported under the old product
   # name instead of uploading the 4 GB tarball again.
@@ -336,6 +338,7 @@ elif incus image alias list --format csv | cut -d, -f1 | grep -qx "cloud9-worksp
   [ -n "$OLD_FINGERPRINT" ] || die "cloud9-workspace exists but has no fingerprint"
   log "Creating ${IMAGE_NAME} alias for existing image ${OLD_FINGERPRINT}"
   incus image alias create "$IMAGE_NAME" "$OLD_FINGERPRINT"
+  CURRENT_FP="$OLD_FINGERPRINT"
 elif [ -n "$IMAGE_REMOTE" ]; then
   log "Copying image from ${IMAGE_REMOTE}"
   incus image copy "$IMAGE_REMOTE" local: --alias "$IMAGE_NAME"
@@ -344,6 +347,18 @@ elif [ -f "$IMAGE_FILE" ]; then
   timeout 900 incus image import "$IMAGE_FILE" --alias "$IMAGE_NAME"
 else
   die "No image: provide --image-file (${IMAGE_FILE}) or --image-remote."
+fi
+
+# `n8code update` passes the new tarball but keeps the old alias. Compare the
+# tarball sha256 with the alias fingerprint and import only when it changed.
+if [ -f "$IMAGE_FILE" ]; then
+  FILE_SHA="$(sha256sum "$IMAGE_FILE" | awk '{print $1}')"
+  if [ -n "$CURRENT_FP" ] && [ "$FILE_SHA" != "$CURRENT_FP" ]; then
+    log "Updating image ${IMAGE_NAME}: ${CURRENT_FP:0:12} -> ${FILE_SHA:0:12}"
+    timeout 900 incus image import "$IMAGE_FILE" --alias "$IMAGE_NAME" --reuse
+  elif [ -n "$CURRENT_FP" ]; then
+    log "Image ${IMAGE_NAME} already at ${FILE_SHA:0:12}; skipping import"
+  fi
 fi
 incus image list "$IMAGE_NAME" --format csv -c l,f,s
 

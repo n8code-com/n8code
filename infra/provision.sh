@@ -19,8 +19,7 @@ apt-get "${APT_OPTS[@]}" install -y \
   build-essential python3 python3-venv python3-pip pipx \
   ripgrep fd-find htop tmux zsh \
   software-properties-common apt-transport-https \
-  xfce4 xfce4-terminal thunar dbus-x11 x11-xserver-utils \
-  xrdp tigervnc-standalone-server novnc websockify x11vnc \
+  xfce4 xfce4-terminal thunar dbus-x11 x11-xserver-utils x11-utils \
   fonts-dejavu fonts-liberation \
   openssh-server sudo ufw fail2ban
 
@@ -31,7 +30,7 @@ rm -f /etc/xdg/autostart/light-locker.desktop
 
 # The whole XFCE session runs under n8code-kasmvnc.service. systemd's default
 # 15% task cap is 153 tasks on a 1024-pid container, which breaks browsers and
-# extra desktop transports.
+# desktop apps.
 install -d -m 0755 /etc/systemd/system.conf.d /etc/systemd/logind.conf.d
 cat > /etc/systemd/system.conf.d/99-n8code-tasks.conf <<'EOF'
 [Manager]
@@ -89,18 +88,11 @@ systemctl enable docker
 
 # ---------- KasmVNC ----------
 # The old packagecloud repo/key is gone. Install the current Ubuntu Noble .deb
-# from GitHub releases. Keep it best-effort so xrdp/noVNC can still ship.
+# from GitHub releases. KasmVNC is the only desktop transport, so a failed
+# install fails the image build instead of falling back to another method.
 KASMVNC_URL="https://github.com/kasmtech/KasmVNC/releases/download/v1.5.2/kasmvncserver_ubuntu_noble_1.5.2_amd64.deb"
-if curl -fL --retry 3 -o /tmp/kasmvncserver.deb "$KASMVNC_URL"; then
-  if ! apt-get install -y /tmp/kasmvncserver.deb; then
-    echo "WARNING: KasmVNC install failed; xrdp and noVNC remain available" >&2
-  fi
-else
-  echo "WARNING: KasmVNC download failed; xrdp and noVNC remain available" >&2
-fi
-
-# ---------- Selkies (best effort; the lab can still use KasmVNC/xrdp) ----------
-pipx install selkies || pipx install selkies-gstreamer || true
+curl -fL --retry 3 -o /tmp/kasmvncserver.deb "$KASMVNC_URL"
+apt-get install -y /tmp/kasmvncserver.deb
 
 # ---------- user ----------
 if ! id -u dev >/dev/null 2>&1; then
@@ -129,15 +121,9 @@ chmod 0644 /etc/ssh/sshd_config.d/99-n8code-sessions.conf
 systemctl enable ssh
 
 # ---------- desktop config ----------
-# No display-manager autologin. A desktop session is only created when the
-# user explicitly starts it (n8code-session), not when the instance boots.
-install -m 0755 /tmp/n8code-xrdp-startwm.sh /etc/xrdp/startwm.sh
-adduser xrdp ssl-cert || true
-# Only the [Globals] listener uses 3389; the session module keeps port=-1.
-sed -i '0,/^port=.*/s//port=3389/' /etc/xrdp/xrdp.ini || true
-sed -i '/^\[Xvnc\]/,/^\[/ s/^port=.*/port=-1/' /etc/xrdp/xrdp.ini || true
-systemctl disable xrdp || true
-
+# No display-manager autologin. The instance boot does not start a desktop;
+# the control plane starts n8code-session when the workbench's components
+# include Desktop. Manual starts still use the same launcher.
 mkdir -p /etc/kasmvnc /etc/n8code
 cat > /etc/n8code/desktop.conf <<'EOF'
 N8CODE_DESKTOP_GEOMETRY=1920x1080
@@ -155,19 +141,8 @@ if [ ! -f /home/dev/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml ]
 fi
 
 install -m 0755 /tmp/n8code-kasmvnc.sh /usr/local/bin/n8code-kasmvnc
-install -m 0755 /tmp/n8code-selkies.sh /usr/local/bin/n8code-selkies
-install -m 0755 /tmp/n8code-novnc.sh /usr/local/bin/n8code-novnc
 install -m 0755 /tmp/n8code-session.sh /usr/local/bin/n8code-session
 install -m 0755 /tmp/n8code-xfdesktop.sh /usr/local/bin/n8code-xfdesktop
-
-# noVNC's Ubuntu package has no index.html; the desktop app opens vnc.html
-# directly, but a browser refresh at "/" should not show a directory listing.
-cat > /usr/share/novnc/index.html <<'EOF'
-<!doctype html>
-<meta charset="utf-8">
-<title>N8code noVNC</title>
-<script>location.replace("/vnc.html?autoconnect=1&resize=scale&reconnect=1&reconnect_delay=1000")</script>
-EOF
 
 # ---------- agent ----------
 mkdir -p /opt/n8code
@@ -175,15 +150,13 @@ install -m 0755 /tmp/n8code-agent.mjs /opt/n8code/agent.mjs
 install -m 0644 /tmp/n8code-agent.service /etc/systemd/system/n8code-agent.service
 install -m 0644 /tmp/n8code-kasmvnc.service /etc/systemd/system/n8code-kasmvnc.service
 install -m 0644 /tmp/n8code-xfdesktop.service /etc/systemd/system/n8code-xfdesktop.service
-install -m 0644 /tmp/n8code-selkies.service /etc/systemd/system/n8code-selkies.service
-install -m 0644 /tmp/n8code-novnc.service /etc/systemd/system/n8code-novnc.service
 install -m 0644 /tmp/n8code-opencode.service /etc/systemd/system/n8code-opencode.service
 systemctl daemon-reload
-# The agent must run so the control plane can track the instance. Desktop
-# transports and OpenCode stay installed but disabled: nothing logs in or
-# starts a container until the user explicitly opens the desktop.
+# The agent must run so the control plane can track the instance. KasmVNC and
+# OpenCode stay installed but disabled: nothing logs in or starts a container
+# until the user explicitly opens the desktop.
 systemctl enable n8code-agent
-systemctl disable n8code-kasmvnc n8code-xfdesktop n8code-selkies n8code-novnc n8code-opencode || true
+systemctl disable n8code-kasmvnc n8code-xfdesktop n8code-opencode || true
 
 # ---------- firewall ----------
 ufw default deny incoming || true

@@ -44,7 +44,7 @@ log "Installing host-side Android/emulator dependencies"
 apt-get update
 apt-get install -y --no-install-recommends \
   openjdk-17-jdk-headless unzip zip curl ca-certificates \
-  xvfb x11-utils x11vnc novnc websockify scrcpy \
+  x11-utils scrcpy \
   libpulse0 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-sync1 \
   libxcb-xfixes0 libxshmfence1 libgbm1 libglu1-mesa libnspr4 libnss3 \
   libxcursor1 libxi6 libxtst6 libxrandr2 libxcomposite1 libxdamage1 \
