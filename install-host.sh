@@ -26,6 +26,8 @@ export NEEDRESTART_SUSPEND=1
 
 IMAGE_NAME="${N8CODE_IMAGE:-n8code-workspace}"
 IMAGE_FILE="${N8CODE_IMAGE_FILE:-/var/lib/n8code/n8code-workspace.tar.gz}"
+IMAGE_FILE_EXPLICIT="${N8CODE_IMAGE_FILE:+1}"
+IMAGE_FILE_EXPLICIT="${IMAGE_FILE_EXPLICIT:-0}"
 IMAGE_REMOTE="${N8CODE_IMAGE_REMOTE:-}"
 PROFILE_NAME="${N8CODE_PROFILE:-n8code-ws}"
 POOL_NAME="${N8CODE_POOL:-fast}"
@@ -72,7 +74,7 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --image-file) IMAGE_FILE="$2"; shift 2 ;;
+    --image-file) IMAGE_FILE="$2"; IMAGE_FILE_EXPLICIT=1; shift 2 ;;
     --image-remote) IMAGE_REMOTE="$2"; shift 2 ;;
     --image-name) IMAGE_NAME="$2"; shift 2 ;;
     --profile) PROFILE_NAME="$2"; shift 2 ;;
@@ -349,14 +351,15 @@ else
   die "No image: provide --image-file (${IMAGE_FILE}) or --image-remote."
 fi
 
-# `n8code update` passes the new tarball but keeps the old alias. Compare the
-# tarball sha256 with the alias fingerprint and import only when it changed.
-if [ -f "$IMAGE_FILE" ]; then
+# `n8code update` passes a new tarball explicitly. Compare its sha256 with the
+# active alias and import only when it changed. Without an explicit file, host
+# updates never touch the image, so an old local tarball cannot downgrade it.
+if [ -n "$CURRENT_FP" ] && [ "$IMAGE_FILE_EXPLICIT" = "1" ] && [ -f "$IMAGE_FILE" ]; then
   FILE_SHA="$(sha256sum "$IMAGE_FILE" | awk '{print $1}')"
-  if [ -n "$CURRENT_FP" ] && [ "$FILE_SHA" != "$CURRENT_FP" ]; then
+  if [ "$FILE_SHA" != "$CURRENT_FP" ]; then
     log "Updating image ${IMAGE_NAME}: ${CURRENT_FP:0:12} -> ${FILE_SHA:0:12}"
     timeout 900 incus image import "$IMAGE_FILE" --alias "$IMAGE_NAME" --reuse
-  elif [ -n "$CURRENT_FP" ]; then
+  else
     log "Image ${IMAGE_NAME} already at ${FILE_SHA:0:12}; skipping import"
   fi
 fi

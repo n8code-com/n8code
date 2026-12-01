@@ -111,7 +111,10 @@ run_update() {
   log "Fetching the latest host installer from ${INSTALLER_URL}"
   curl -fL --retry 3 --connect-timeout 20 -o "$INSTALLER_PATH" "$INSTALLER_URL"
   chmod 0755 "$INSTALLER_PATH"
-  local args=(--update --yes --image-file "$image_file" --ssh-pubkey-file "$key_file")
+  local args=(--update --yes --ssh-pubkey-file "$key_file")
+  if [ -n "${N8CODE_IMAGE_FILE:-}" ] || ! incus image alias list --format csv | cut -d, -f1 | grep -qx "${N8CODE_IMAGE:-n8code-workspace}"; then
+    args+=(--image-file "$image_file")
+  fi
   args+=(--image-name "${N8CODE_IMAGE:-n8code-workspace}")
   args+=(--profile "${N8CODE_PROFILE:-n8code-ws}")
   args+=(--ssh-user "${N8CODE_SSH_USER:-n8code}")
