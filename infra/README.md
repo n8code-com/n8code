@@ -70,6 +70,12 @@ current alias, applying `scripts/workspace-inplace.sh`, then publishing:
 ```bash
 incus init n8code-workspace ws-image-patch -p n8code-ws --quiet
 incus start ws-image-patch
+# Install the local history helper before the profile runs so it can enable
+# n8code-history.service. The control plane also uploads it at workspace start.
+# Public engine path: workspace/agent/n8code-history.mjs. Private app checkout:
+# images/workspace/agent/n8code-history.mjs.
+incus file push workspace/agent/n8code-history.mjs ws-image-patch/tmp/n8code-history
+incus exec ws-image-patch -- install -m 0755 /tmp/n8code-history /usr/local/bin/n8code-history
 # Run the script by path so it installs itself as
 # /usr/local/bin/n8code-workspace-profile as well as applying the profile.
 incus exec ws-image-patch -- bash -c 'cat > /tmp/workspace-inplace.sh' < scripts/workspace-inplace.sh
@@ -89,10 +95,24 @@ incus exec ws-image-patch -- bash /tmp/workspace-android-bake.sh
 incus file push scripts/workspace-checkpoint-runtime.sh ws-image-patch/usr/local/bin/n8code-checkpoint-runtime
 incus exec ws-image-patch -- chmod 0755 /usr/local/bin/n8code-checkpoint-runtime
 incus exec ws-image-patch -- env N8CODE_ALLOW_DOCKER_RESTART=1 /usr/local/bin/n8code-checkpoint-runtime
+# Do not bake the watcher's runtime history from the patch container.
+incus exec ws-image-patch -- systemctl stop n8code-history.service || true
+incus exec ws-image-patch -- rm -rf /home/dev/.n8code/history
 incus stop ws-image-patch
 incus publish ws-image-patch --alias n8code-workspace --reuse --expire 2099-01-01T00:00:00Z
 incus delete --force ws-image-patch
 ```
+
+### Local history
+
+`workspace/agent/n8code-history.mjs` snapshots saved file versions under
+`~/.n8code/history` and backs the Explorer Timeline. `workspace-inplace.sh`
+installs `n8code-history.service` and enables it when the helper exists;
+`infra/provision.sh` installs both for a from-scratch build. The control plane
+also uploads the helper and re-applies the profile when a workspace starts, so
+an existing workspace gets it on its next start without a re-bake. The watcher
+can be disabled per workspace in **Settings → Timeline**.
+
 
 ### Browser bake (profile `2026.11.29-firefox`)
 

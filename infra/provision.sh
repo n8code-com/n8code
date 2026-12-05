@@ -29,9 +29,10 @@ apt-get purge -y light-locker || true
 rm -f /etc/xdg/autostart/light-locker.desktop
 
 # The whole XFCE session runs under n8code-kasmvnc.service. systemd's default
-# 15% task cap is 153 tasks on a 1024-pid container, which breaks browsers and
-# desktop apps.
-install -d -m 0755 /etc/systemd/system.conf.d /etc/systemd/logind.conf.d
+# 15% service cap and 33% user-slice cap break browsers, Next dev servers and
+# agents once they overlap. Remove the caps for system services, the user
+# manager and the dev user slice.
+install -d -m 0755 /etc/systemd/system.conf.d /etc/systemd/logind.conf.d /etc/systemd/user.conf.d
 cat > /etc/systemd/system.conf.d/99-n8code-tasks.conf <<'EOF'
 [Manager]
 DefaultTasksMax=infinity
@@ -39,6 +40,10 @@ EOF
 cat > /etc/systemd/logind.conf.d/99-n8code-tasks.conf <<'EOF'
 [Login]
 UserTasksMax=infinity
+EOF
+cat > /etc/systemd/user.conf.d/99-n8code-tasks.conf <<'EOF'
+[Manager]
+DefaultTasksMax=infinity
 EOF
 
 # ---------- node 22 + pnpm ----------
@@ -174,15 +179,18 @@ install -m 0755 /tmp/n8code-xfdesktop.sh /usr/local/bin/n8code-xfdesktop
 # ---------- agent ----------
 mkdir -p /opt/n8code
 install -m 0755 /tmp/n8code-agent.mjs /opt/n8code/agent.mjs
+install -m 0755 /tmp/n8code-history /usr/local/bin/n8code-history
 install -m 0644 /tmp/n8code-agent.service /etc/systemd/system/n8code-agent.service
+install -m 0644 /tmp/n8code-history.service /etc/systemd/system/n8code-history.service
 install -m 0644 /tmp/n8code-kasmvnc.service /etc/systemd/system/n8code-kasmvnc.service
 install -m 0644 /tmp/n8code-xfdesktop.service /etc/systemd/system/n8code-xfdesktop.service
 install -m 0644 /tmp/n8code-opencode.service /etc/systemd/system/n8code-opencode.service
 systemctl daemon-reload
-# The agent must run so the control plane can track the instance. KasmVNC and
-# OpenCode stay installed but disabled: nothing logs in or starts a container
-# until the user explicitly opens the desktop.
-systemctl enable n8code-agent
+# The agent and local-history watcher must run so the control plane can track
+# the instance and recover file changes even without Git. KasmVNC and OpenCode
+# stay installed but disabled: nothing logs in or starts a container until the
+# user explicitly opens the desktop.
+systemctl enable n8code-agent n8code-history
 systemctl disable n8code-kasmvnc n8code-xfdesktop n8code-opencode || true
 
 # ---------- firewall ----------

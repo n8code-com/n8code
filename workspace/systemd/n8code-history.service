@@ -1,0 +1,20 @@
+[Unit]
+Description=N8code local file history watcher
+After=network.target
+
+[Service]
+Type=simple
+User=dev
+Environment=HOME=/home/dev
+ExecStart=/usr/local/bin/n8code-history watch
+Restart=always
+RestartSec=5
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TasksMax=64
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
