@@ -42,11 +42,15 @@ SCRCPY="/opt/scrcpy/scrcpy"
 ADB="$ANDROID_HOME/platform-tools/adb"
 EMULATOR="$ANDROID_HOME/emulator/emulator"
 AVD_CONFIG="$HOME/.android/avd/$AVD_NAME.avd/config.ini"
-# Images baked before the n8code rename used the cloud9 AVD. Keep old
-# workspaces working until the image/profile creates the n8code AVD.
-if [ ! -f "$AVD_CONFIG" ] && [ -f "$HOME/.android/avd/cloud9.avd/config.ini" ]; then
-  AVD_NAME="cloud9"
-  AVD_CONFIG="$HOME/.android/avd/cloud9.avd/config.ini"
+# Images baked before the n8code rename may carry a different AVD name. Adopt
+# the first existing AVD until the image/profile creates the n8code one.
+if [ ! -f "$AVD_CONFIG" ]; then
+  for candidate in "$HOME"/.android/avd/*.avd/config.ini; do
+    [ -f "$candidate" ] || continue
+    AVD_NAME="$(basename "$(dirname "$candidate")" .avd)"
+    AVD_CONFIG="$candidate"
+    break
+  done
 fi
 EMULATOR_PID="$STATE_DIR/emulator.pid"
 MODE_FILE="$STATE_DIR/mode"

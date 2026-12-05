@@ -21,17 +21,20 @@ plane, not copied into the host installer. See `AGENTS.md` and `plans/README.md`
 | Stable image manifest | `data/stable-image.json` (gitignored, host-local) |
 | Exported image | `data/n8code-workspace.tar.gz` (gitignored, ~4.1 GB) |
 
-The current stable image is `n8code-workspace` fingerprint
-`78d4bb09f798…`, version `2026.12.01-kasmvnc`. It removes noVNC, xrdp and
-Selkies and makes KasmVNC the only desktop transport. It still bakes the Android
-SDK 35, emulator, the `n8code` AVD and scrcpy 5.0.1 in addition to the lean
-Phase 1 profile, and installs Firefox 161.0 from the Mozilla deb repository,
-`xdg-utils`, a display-aware `/usr/local/bin/xdg-open` wrapper and Firefox
-policies. The in-place profile marker is also `2026.12.01-kasmvnc`; the control
-plane installs `/usr/local/bin/n8code-android` on start for workspaces that
-predate the image, and applies the browser profile when Firefox or the wrapper
-is missing. Hosts without `/dev/kvm` keep the image but run the AVD only in
-software mode.
+The current exported image is `n8code-workspace` fingerprint
+`d8247c7708f4…`, version `2026.12.02-environments` (4.3 GB). It removes noVNC,
+xrdp and Selkies and makes KasmVNC the only desktop transport. It still bakes
+the Android SDK 35, emulator, the `n8code` AVD and scrcpy 5.0.1 in addition to
+the lean Phase 1 profile, and installs Firefox 161.0 from the Mozilla deb
+repository, `xdg-utils`, a display-aware `/usr/local/bin/xdg-open` wrapper and
+Firefox policies. It adds `mise` 2026.12.0 and `uv` 0.13.12 for declarative
+project environments, with `mise activate` and shims for the `dev` user (UID
+1001). The image was deleted from OVH and Contabo on 2026-12-02 at the user's
+request and must be imported under the `n8code-workspace` alias before a host
+can create a workspace. The control plane also installs
+`/usr/local/bin/n8code-android` on start for workspaces that predate the image
+and applies the browser profile when Firefox or the wrapper is missing. Hosts
+without `/dev/kvm` keep the image but run the AVD only in software mode.
 
 ## Hosted server enrollment
 
@@ -128,6 +131,14 @@ pages break, test that fallback in a temporary container before baking it in.
 The Firefox bake keeps the Android AVD baseline; do not re-run the 6 GB Android
 bake unless the Android SDK itself changed. The checkpoint runtime is installed
 by the control plane on workspace start, not by the image.
+
+### SSH keepalive
+
+The profile's sshd drop-in is not only about channel count. It also sets
+`ClientAliveInterval 30`, `ClientAliveCountMax 8` and `TCPKeepAlive yes` so an
+idle terminal transport is not mistaken for a dead client. The browser terminal
+WebSocket has its own 20-second heartbeat because the production HAProxy TCP
+frontend closes idle streams after 60 seconds.
 
 ### Desktop transport (KasmVNC only)
 

@@ -109,8 +109,17 @@ fi
 if [ -z "$SSH_PUBKEY" ] && [ -s "/home/${SSH_USER}/.ssh/authorized_keys" ]; then
   SSH_PUBKEY="$(head -1 "/home/${SSH_USER}/.ssh/authorized_keys")"
 fi
-if [ -z "$SSH_PUBKEY" ] && [ -s "/home/cloud9/.ssh/authorized_keys" ]; then
-  SSH_PUBKEY="$(head -1 "/home/cloud9/.ssh/authorized_keys")"
+if [ -z "$SSH_PUBKEY" ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+  SUDO_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
+  if [ -n "$SUDO_HOME" ] && [ -s "$SUDO_HOME/.ssh/authorized_keys" ]; then
+    SSH_PUBKEY="$(head -1 "$SUDO_HOME/.ssh/authorized_keys")"
+  fi
+fi
+if [ -z "$SSH_PUBKEY" ]; then
+  LEGACY_KEY_FILE="$(find /home -mindepth 3 -maxdepth 3 -path '*/.ssh/authorized_keys' -type f 2>/dev/null | head -1)"
+  if [ -n "$LEGACY_KEY_FILE" ]; then
+    SSH_PUBKEY="$(head -1 "$LEGACY_KEY_FILE")"
+  fi
 fi
 [ -n "$SSH_PUBKEY" ] || die "Provide --ssh-pubkey-file or --ssh-pubkey for the ${SSH_USER} user."
 
@@ -333,11 +342,11 @@ CURRENT_FP=""
 if incus image alias list --format csv | cut -d, -f1 | grep -qx "$IMAGE_NAME"; then
   CURRENT_FP="$(incus image alias list --format csv | awk -F, -v n="$IMAGE_NAME" '$1==n{print $2; exit}')"
   log "Image alias ${IMAGE_NAME} already exists (${CURRENT_FP:0:12})"
-elif incus image alias list --format csv | cut -d, -f1 | grep -qx "cloud9-workspace"; then
-  # Rename compatibility: reuse the fingerprint imported under the old product
-  # name instead of uploading the 4 GB tarball again.
-  OLD_FINGERPRINT="$(incus image alias list --format csv | awk -F, '$1=="cloud9-workspace"{print $2; exit}')"
-  [ -n "$OLD_FINGERPRINT" ] || die "cloud9-workspace exists but has no fingerprint"
+elif incus image alias list --format csv | cut -d, -f1 | grep -Eq -- '-workspace$'; then
+  # Rename compatibility: reuse a fingerprint imported under a pre-rename
+  # product alias instead of uploading the 4 GB tarball again.
+  OLD_FINGERPRINT="$(incus image alias list --format csv | awk -F, '$1 ~ /-workspace$/ {print $2; exit}')"
+  [ -n "$OLD_FINGERPRINT" ] || die "A legacy workspace image alias exists but has no fingerprint"
   log "Creating ${IMAGE_NAME} alias for existing image ${OLD_FINGERPRINT}"
   incus image alias create "$IMAGE_NAME" "$OLD_FINGERPRINT"
   CURRENT_FP="$OLD_FINGERPRINT"
@@ -397,14 +406,17 @@ touch "${SSH_HOME}/.ssh/authorized_keys"
 if ! grep -qxF "$SSH_PUBKEY" "${SSH_HOME}/.ssh/authorized_keys"; then
   printf '%s\n' "$SSH_PUBKEY" >> "${SSH_HOME}/.ssh/authorized_keys"
 fi
-if [ -s "/home/cloud9/.ssh/authorized_keys" ]; then
+# Adopt keys from a pre-rename host user without hardcoding its product name.
+for legacy_keys in /home/*/.ssh/authorized_keys; do
+  [ -s "$legacy_keys" ] || continue
+  [ "$legacy_keys" = "/home/${SSH_USER}/.ssh/authorized_keys" ] && continue
   while IFS= read -r legacy_key; do
     [ -n "$legacy_key" ] || continue
     if ! grep -qxF "$legacy_key" "${SSH_HOME}/.ssh/authorized_keys"; then
       printf '%s\n' "$legacy_key" >> "${SSH_HOME}/.ssh/authorized_keys"
     fi
-  done < "/home/cloud9/.ssh/authorized_keys"
-fi
+  done < "$legacy_keys"
+done
 if [ -s "/home/${SSH_USER}/.ssh/authorized_keys" ] && [ "${SSH_HOME}" != "/home/${SSH_USER}" ]; then
   while IFS= read -r old_key; do
     [ -n "$old_key" ] || continue
@@ -465,6 +477,8 @@ N8CODE_INSTALLED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 N8CODE_UPDATED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
 chmod 0644 /etc/n8code/host.env
+# The new /etc/n8code/host.env is authoritative; remove the pre-rename config.
+rm -rf /etc/cloud9
 
 # ---------------------------------------------------------------------------
 # Summary

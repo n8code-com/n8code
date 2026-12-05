@@ -104,6 +104,30 @@ chmod 0440 /etc/sudoers.d/90-n8code
 mkdir -p /home/dev/workspace /home/dev/.vnc /home/dev/.config
 chown -R dev:dev /home/dev
 
+# ---------- project toolchains ----------
+# scripts/workspace-inplace.sh installs these into the stable image too. Keep
+# both paths in sync: mise resolves per-project runtime versions and uv manages
+# Python dependencies. They live in the dev user's home so the cache stays on
+# the workspace disk.
+runuser -u dev -- env HOME=/home/dev bash -lc 'curl -fsSL https://mise.run | sh' \
+  || echo "warning: mise install failed; project setup retries it on demand"
+runuser -u dev -- env HOME=/home/dev bash -lc 'curl -LsSf https://astral.sh/uv/install.sh | sh' \
+  || echo "warning: uv install failed; project setup retries it on demand"
+cat > /etc/profile.d/n8code-devtools.sh <<'EOF'
+# mise shims resolve per-project runtime versions; uv lives next to mise.
+if [ "$(id -un 2>/dev/null)" = "dev" ]; then
+  case ":$PATH:" in
+    *":/home/dev/.local/share/mise/shims:"*) ;;
+    *) PATH="/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH" ;;
+  esac
+  export PATH
+  if [ -x /home/dev/.local/bin/mise ]; then
+    eval "$(/home/dev/.local/bin/mise activate bash)"
+  fi
+fi
+EOF
+chmod 0644 /etc/profile.d/n8code-devtools.sh
+
 # KasmVNC's web login must match the desktop app. Older images baked an
 # unknown password here because the bootstrap only created the file when it
 # was missing; reset it unconditionally.
@@ -116,6 +140,9 @@ fi
 install -d -m 0755 /etc/ssh/sshd_config.d
 cat > /etc/ssh/sshd_config.d/99-n8code-sessions.conf <<'EOF'
 MaxSessions 100
+ClientAliveInterval 30
+ClientAliveCountMax 8
+TCPKeepAlive yes
 EOF
 chmod 0644 /etc/ssh/sshd_config.d/99-n8code-sessions.conf
 systemctl enable ssh

@@ -19,9 +19,38 @@
 set -u
 export DEBIAN_FRONTEND=noninteractive
 
-VERSION="${N8CODE_PROFILE_VERSION:-2026.12.01-kasmvnc}"
+VERSION="${N8CODE_PROFILE_VERSION:-2026.12.04-terminal-keepalive}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
+
+# ---------------------------------------------------------------------------
+# Project metadata: one-time migration from the pre-rename folder
+# ---------------------------------------------------------------------------
+# Pre-rename control planes wrote project metadata to .cloud9. Move it to
+# .n8code before any project bootstrap or environment apply runs. If both
+# folders exist, merge without overwriting the newer .n8code files.
+if [ -d /home/dev/workspace ]; then
+  for project_dir in /home/dev/workspace/*; do
+    [ -d "$project_dir" ] || continue
+    legacy_meta="$project_dir/.cloud9"
+    [ -d "$legacy_meta" ] || continue
+    mkdir -p "$project_dir/.n8code"
+    cp -an "$legacy_meta/." "$project_dir/.n8code/" 2>/dev/null || true
+    rm -rf "$legacy_meta"
+    if [ -f "$project_dir/.n8code/project.json" ]; then
+      sed -i 's/cloud9-/n8code-/g; s/cloud9-shared/n8code-shared/g' \
+        "$project_dir/.n8code/project.json" 2>/dev/null || true
+    fi
+    if [ -d "$project_dir/.git" ]; then
+      mkdir -p "$project_dir/.git/info"
+      sed -i '/^\.cloud9\/$/d' "$project_dir/.git/info/exclude" 2>/dev/null || true
+      grep -qxF '.n8code/' "$project_dir/.git/info/exclude" 2>/dev/null || \
+        echo '.n8code/' >> "$project_dir/.git/info/exclude"
+    fi
+    chown -R dev:dev "$project_dir/.n8code" 2>/dev/null || true
+    log "migrated project metadata in $(basename "$project_dir") to .n8code"
+  done
+fi
 
 # ---------------------------------------------------------------------------
 # Agent CLIs: installed on demand, never baked into the image
@@ -362,28 +391,27 @@ apt-get purge -y light-locker \
 rm -rf /usr/share/novnc
 
 # ---------------------------------------------------------------------------
-# Compatibility for images baked before the n8code rename. The current image
-# still has cloud9-* units and /usr/local/bin/cloud9-* helpers. Alias the new
-# names to the old ones so this profile can migrate a running workspace without
-# a rebake; new images install the n8code-* files directly.
+# Remove pre-rename units, helpers and environment files
 # ---------------------------------------------------------------------------
-for helper in kasmvnc session; do
-  if [ -x "/usr/local/bin/n8code-${helper}" ]; then
-    ln -sf "/usr/local/bin/n8code-${helper}" "/usr/local/bin/cloud9-${helper}"
-  fi
-done
-for unit in kasmvnc opencode agent; do
-  if [ -f "/etc/systemd/system/cloud9-${unit}.service" ] && \
-     [ ! -e "/etc/systemd/system/n8code-${unit}.service" ]; then
-    ln -s "/etc/systemd/system/cloud9-${unit}.service" \
-      "/etc/systemd/system/n8code-${unit}.service"
-  fi
-done
-systemctl daemon-reload
+# The current image and the blocks above install only n8code-* names. A
+# workspace created from an older image can still carry the old units and
+# helpers; disable and remove them so nothing wakes up under the old name.
+systemctl disable --now \
+  cloud9-kasmvnc cloud9-xfdesktop cloud9-opencode cloud9-agent 2>/dev/null || true
+rm -f /usr/local/bin/cloud9-kasmvnc /usr/local/bin/cloud9-session \
+  /usr/local/bin/cloud9-xfdesktop /usr/local/bin/cloud9-opencode \
+  /usr/local/bin/cloud9-agent /usr/local/bin/cloud9-workspace-profile \
+  /usr/local/bin/cloud9-android
+rm -f /etc/systemd/system/cloud9-kasmvnc.service \
+  /etc/systemd/system/cloud9-xfdesktop.service \
+  /etc/systemd/system/cloud9-opencode.service \
+  /etc/systemd/system/cloud9-agent.service
 if [ ! -f /etc/n8code/agent.env ] && [ -f /etc/cloud9/agent.env ]; then
   install -d -m 0755 /etc/n8code
   cp /etc/cloud9/agent.env /etc/n8code/agent.env
 fi
+rm -rf /etc/cloud9
+systemctl daemon-reload
 
 # Keep the session launcher out of boot; the app starts it explicitly.
 systemctl disable n8code-kasmvnc n8code-xfdesktop n8code-opencode 2>/dev/null || true
@@ -554,7 +582,6 @@ fi
 # ---------------------------------------------------------------------------
 SERVICES=(
   n8code-agent
-  cloud9-agent
   n8code-selkies
   n8code-novnc
   xrdp
@@ -600,6 +627,12 @@ install -d -m 0755 /etc/ssh/sshd_config.d
 cat > /etc/ssh/sshd_config.d/99-n8code-sessions.conf <<'N8CODE_SSHD'
 # N8code: multi-panel terminals + SFTP + Git over one connection.
 MaxSessions 100
+# Keep the transport alive while a terminal is idle. The API and desktop SSH
+# clients also send keepalives; this server-side pair covers the other
+# direction and lets sshd reap a genuinely dead client after about 4 minutes.
+ClientAliveInterval 30
+ClientAliveCountMax 8
+TCPKeepAlive yes
 N8CODE_SSHD
 chmod 0644 /etc/ssh/sshd_config.d/99-n8code-sessions.conf
 # Drop-ins are read only because Ubuntu enables Include in sshd_config.
@@ -623,6 +656,52 @@ if systemctl is-active --quiet n8code-kasmvnc 2>/dev/null; then
     sleep 1
   done
   systemctl restart n8code-xfdesktop 2>/dev/null || true
+fi
+
+# ---------------------------------------------------------------------------
+# Developer toolchains: mise + uv
+# ---------------------------------------------------------------------------
+# Project environments are declarative; the image only carries the
+# bootstrapper. mise resolves node/python/java/go/rust/dotnet per project and
+# uv manages Python dependencies. Both live under /home/dev so the workspace
+# disk keeps the download cache across stop and start.
+if id -u dev >/dev/null 2>&1; then
+  if [ ! -x /home/dev/.local/bin/mise ]; then
+    runuser -u dev -- env HOME=/home/dev bash -lc 'curl -fsSL https://mise.run | sh' >/dev/null 2>&1 \
+      || log "mise install failed; project setup retries it on demand"
+  fi
+  if [ ! -x /home/dev/.local/bin/uv ]; then
+    runuser -u dev -- env HOME=/home/dev bash -lc 'curl -LsSf https://astral.sh/uv/install.sh | sh' >/dev/null 2>&1 \
+      || log "uv install failed; project setup retries it on demand"
+  fi
+  cat > /etc/profile.d/n8code-devtools.sh <<'N8CODE_DEVTOOLS'
+# mise shims resolve per-project runtime versions; uv lives next to mise.
+if [ "$(id -un 2>/dev/null)" = "dev" ]; then
+  case ":$PATH:" in
+    *":/home/dev/.local/share/mise/shims:"*) ;;
+    *) PATH="/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH" ;;
+  esac
+  export PATH
+  if [ -x /home/dev/.local/bin/mise ]; then
+    eval "$(/home/dev/.local/bin/mise activate bash)"
+  fi
+fi
+N8CODE_DEVTOOLS
+  chmod 0644 /etc/profile.d/n8code-devtools.sh
+  if [ -f /home/dev/.bashrc ] && ! grep -q 'n8code devtools path' /home/dev/.bashrc 2>/dev/null; then
+    cat >>/home/dev/.bashrc <<'N8CODE_PATH'
+
+# n8code devtools path
+case ":$PATH:" in
+  *":/home/dev/.local/share/mise/shims:"*) ;;
+  *) export PATH="/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH" ;;
+esac
+if [ -x /home/dev/.local/bin/mise ]; then
+  eval "$(/home/dev/.local/bin/mise activate bash)"
+fi
+N8CODE_PATH
+    chown dev:dev /home/dev/.bashrc
+  fi
 fi
 
 # ---------------------------------------------------------------------------

@@ -46,11 +46,22 @@ One-line install:
 EOF
 }
 
-run_status() {
+find_host_env() {
   local host_env="$HOST_ENV"
-  if [ ! -f "$host_env" ] && [ -f /etc/cloud9/host.env ]; then
-    host_env=/etc/cloud9/host.env
+  if [ ! -f "$host_env" ]; then
+    # Pre-rename installs wrote the host configuration under their old product
+    # directory. Adopt the first host.env found under /etc instead of keeping a
+    # second hardcoded product name in the installer.
+    local legacy_env
+    legacy_env="$(find /etc -mindepth 2 -maxdepth 2 -name host.env -type f 2>/dev/null | head -1)"
+    [ -n "$legacy_env" ] && host_env="$legacy_env"
   fi
+  printf '%s\n' "$host_env"
+}
+
+run_status() {
+  local host_env
+  host_env="$(find_host_env)"
   if [ -f "$host_env" ]; then
     echo "Host configuration: $host_env"
     if [ -r "$host_env" ]; then
@@ -69,43 +80,60 @@ run_status() {
 }
 
 run_update() {
+  local image_name="${N8CODE_IMAGE:-n8code-workspace}"
+  local profile_name="${N8CODE_PROFILE:-n8code-ws}"
   if [ "$(id -u)" -ne 0 ]; then
     if ! id -nG | tr ' ' '\n' | grep -qx incus-admin; then
       die "Run as root or as a member of the incus-admin group."
     fi
-    if incus profile show cloud9-ws >/dev/null 2>&1; then
-      incus profile copy cloud9-ws n8code-ws --refresh
+    if ! incus profile show "$profile_name" >/dev/null 2>&1; then
+      # Adopt an existing workspace profile from a pre-rename install.
+      local legacy_profile
+      legacy_profile="$(incus profile list --format csv -c n 2>/dev/null \
+        | grep -E -- '-ws$' | grep -vx "$profile_name" | head -1 || true)"
+      if [ -n "$legacy_profile" ]; then
+        incus profile copy "$legacy_profile" "$profile_name" --refresh
+      fi
     fi
-    if ! incus image alias list --format csv | cut -d, -f1 | grep -qx n8code-workspace; then
+    if ! incus image alias list --format csv | cut -d, -f1 | grep -qx "$image_name"; then
       local old_fingerprint
-      old_fingerprint="$(incus image alias list --format csv | awk -F, '$1=="cloud9-workspace"{print $2; exit}')"
-      [ -n "$old_fingerprint" ] || die "No cloud9-workspace or n8code-workspace image alias found."
-      incus image alias create n8code-workspace "$old_fingerprint"
+      old_fingerprint="$(incus image alias list --format csv \
+        | awk -F, -v target="$image_name" '$1 ~ /-workspace$/ && $1 != target {print $2; exit}')"
+      [ -n "$old_fingerprint" ] || die "No ${image_name} image alias found."
+      incus image alias create "$image_name" "$old_fingerprint"
     fi
     log "Incus-only update complete (host user and systemd changes require root)"
     return 0
   fi
-  local host_env="$HOST_ENV"
-  if [ ! -f "$host_env" ] && [ -f /etc/cloud9/host.env ]; then
-    host_env=/etc/cloud9/host.env
-  fi
+  local host_env
+  host_env="$(find_host_env)"
   [ -f "$host_env" ] || die "No $HOST_ENV found. Install this host first."
   # shellcheck disable=SC1090
   . "$host_env"
-  # The pre-rename host.env used CLOUD9_* keys. Ignore those values: an update
-  # is exactly the migration to the n8code names. A new /etc/n8code/host.env
-  # can still override the defaults explicitly.
+  # Pre-rename host.env values are ignored: an update is the migration to the
+  # n8code names. A new /etc/n8code/host.env can still override the defaults.
   N8CODE_IMAGE="${N8CODE_IMAGE:-n8code-workspace}"
   N8CODE_PROFILE="${N8CODE_PROFILE:-n8code-ws}"
   N8CODE_SSH_USER="${N8CODE_SSH_USER:-n8code}"
   INSTALLER_URL="${N8CODE_INSTALLER_URL:-$INSTALLER_URL}"
   local image_file="${N8CODE_IMAGE_FILE:-$IMAGE_PATH}"
-  if [ ! -f "$image_file" ] && [ -f /var/lib/cloud9/cloud9-workspace.tar.gz ]; then
-    image_file="/var/lib/cloud9/cloud9-workspace.tar.gz"
+  if [ ! -f "$image_file" ]; then
+    local legacy_image
+    legacy_image="$(find /var/lib -maxdepth 3 -type f -name '*-workspace.tar.gz' 2>/dev/null | head -1)"
+    [ -n "$legacy_image" ] && image_file="$legacy_image"
   fi
   local key_file="/home/${N8CODE_SSH_USER}/.ssh/authorized_keys"
-  if [ ! -s "$key_file" ] && [ -s /home/cloud9/.ssh/authorized_keys ]; then
-    key_file="/home/cloud9/.ssh/authorized_keys"
+  if [ ! -s "$key_file" ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+    local sudo_home
+    sudo_home="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
+    if [ -n "$sudo_home" ] && [ -s "$sudo_home/.ssh/authorized_keys" ]; then
+      key_file="$sudo_home/.ssh/authorized_keys"
+    fi
+  fi
+  if [ ! -s "$key_file" ]; then
+    local legacy_key
+    legacy_key="$(find /home -mindepth 3 -maxdepth 3 -path '*/.ssh/authorized_keys' -type f 2>/dev/null | head -1)"
+    [ -n "$legacy_key" ] && key_file="$legacy_key"
   fi
   [ -s "$key_file" ] || die "No SSH public key found for the n8code host user."
   log "Fetching the latest host installer from ${INSTALLER_URL}"
@@ -118,8 +146,8 @@ run_update() {
   args+=(--image-name "${N8CODE_IMAGE:-n8code-workspace}")
   args+=(--profile "${N8CODE_PROFILE:-n8code-ws}")
   args+=(--ssh-user "${N8CODE_SSH_USER:-n8code}")
-  if [ -n "${N8CODE_ADMIN_CIDR:-${CLOUD9_ADMIN_CIDR:-}}" ]; then
-    args+=(--admin-cidr "${N8CODE_ADMIN_CIDR:-${CLOUD9_ADMIN_CIDR:-}}")
+  if [ -n "${N8CODE_ADMIN_CIDR:-}" ]; then
+    args+=(--admin-cidr "${N8CODE_ADMIN_CIDR}")
   fi
   bash "$INSTALLER_PATH" "${args[@]}"
   rm -f "$INSTALLER_PATH"
