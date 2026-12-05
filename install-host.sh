@@ -241,7 +241,15 @@ fi
 if ! incus profile show "$PROFILE_NAME" >/dev/null 2>&1; then
   incus profile create "$PROFILE_NAME"
 fi
-incus profile set "$PROFILE_NAME" limits.processes=1024
+# No process/thread ceiling. The old 1024-task cap made fork()/posix_spawn
+# fail with EAGAIN once a desktop, a Next dev server and an agent overlapped.
+# Unset rather than a larger number so the workspace follows the host limit.
+incus profile unset "$PROFILE_NAME" limits.processes 2>/dev/null || true
+# Workspaces created before the profile rename still use cloud9-ws. Clear the
+# legacy ceiling too so re-running the installer fixes them, not only new ones.
+if [ "$PROFILE_NAME" != "cloud9-ws" ] && incus profile show cloud9-ws >/dev/null 2>&1; then
+  incus profile unset cloud9-ws limits.processes 2>/dev/null || true
+fi
 incus profile set "$PROFILE_NAME" security.nesting=true
 # CRIU checkpoint/restore needs CAP_SYS_ADMIN in the host user namespace and
 # no seccomp filter on the CRIU process. This makes workspace root effectively
