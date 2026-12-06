@@ -19,7 +19,7 @@
 set -u
 export DEBIAN_FRONTEND=noninteractive
 
-VERSION="${N8CODE_PROFILE_VERSION:-2026.12.07-terminal-profiles}"
+VERSION="${N8CODE_PROFILE_VERSION:-2026.12.07-firefox-deb}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
 
@@ -637,7 +637,48 @@ fi
 # Ubuntu 24.04's `firefox` package is a snap shim; install the Mozilla deb
 # instead. The wrapper opens the URL in the KasmVNC desktop when it is running
 # and otherwise prints it and succeeds, so dev servers keep going.
-BROWSER_PROFILE_VERSION="1"
+BROWSER_PROFILE_VERSION="2"
+
+# Ubuntu's firefox deb is a snap transition package (epoch 1:1snap1) and a snap
+# shim can satisfy `command -v firefox` without providing a desktop entry.
+# Require Mozilla's real deb so the workspace menu gets a working browser.
+firefox_is_mozilla_deb() {
+  local version real
+  version="$(dpkg-query -W -f='${Version}' firefox 2>/dev/null || true)"
+  case "$version" in
+    ""|1:*snap*) return 1 ;;
+    *build*) ;;
+    *) return 1 ;;
+  esac
+  real="$(readlink -f "$(command -v firefox 2>/dev/null || true)" 2>/dev/null || true)"
+  [ "$real" = "/usr/lib/firefox/firefox" ]
+}
+
+backup_snap_firefox_data() {
+  [ -d /home/dev/snap/firefox ] || return 0
+  local backup_dir=/home/dev/.n8code/backups
+  local backup="$backup_dir/firefox-snap-$(date +%Y%m%d-%H%M%S).tar.gz"
+  install -d -m 0700 -o dev -g dev "$backup_dir" 2>/dev/null || return 0
+  tar -C /home/dev/snap -czf "$backup" firefox 2>/dev/null || true
+  chown dev:dev "$backup" 2>/dev/null || true
+}
+
+remove_snap_firefox() {
+  if command -v snap >/dev/null 2>&1 && snap list firefox >/dev/null 2>&1; then
+    log "removing the snap Firefox"
+    backup_snap_firefox_data
+    snap remove --terminate firefox >/dev/null 2>&1 || return 1
+  fi
+  local version
+  version="$(dpkg-query -W -f='${Version}' firefox 2>/dev/null || true)"
+  case "$version" in
+    1:*snap*)
+      log "purging Ubuntu's firefox snap transition package"
+      apt-get purge -y firefox >/dev/null 2>&1 || return 1
+      ;;
+  esac
+  return 0
+}
 
 install_n8code_browser() {
   install -d -m 0755 /etc/apt/keyrings
@@ -655,25 +696,31 @@ Pin-Priority: 1000
 MOZILLA_PIN
   export DEBIAN_FRONTEND=noninteractive
   apt-get update || return 1
-  apt-get install -y --no-install-recommends firefox xdg-utils desktop-file-utils || return 1
+  remove_snap_firefox || return 1
+  # The epoch on Ubuntu's 1:1snap1 package makes it look newer than Mozilla's
+  # 161.0.1~build1; --allow-downgrades makes the replacement reliable.
+  apt-get install -y --no-install-recommends --allow-downgrades \
+    firefox xdg-utils desktop-file-utils || return 1
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
   fi
+  firefox_is_mozilla_deb || return 1
+  [ -f /usr/share/applications/firefox.desktop ] || return 1
   return 0
 }
 
-if [ "$(cat /etc/n8code/browser-profile 2>/dev/null || true)" != "$BROWSER_PROFILE_VERSION" ]; then
-  if command -v firefox >/dev/null 2>&1 && [ -x /usr/bin/xdg-open ]; then
+if ! firefox_is_mozilla_deb || [ ! -f /usr/share/applications/firefox.desktop ]; then
+  if install_n8code_browser; then
     printf '%s\n' "$BROWSER_PROFILE_VERSION" > /etc/n8code/browser-profile
-    log "browser already installed"
-  elif install_n8code_browser; then
-    printf '%s\n' "$BROWSER_PROFILE_VERSION" > /etc/n8code/browser-profile
-    log "installed Firefox and xdg-utils"
+    log "installed Firefox from the Mozilla deb"
   else
     # Do not advance the browser marker: the control plane re-applies the
     # profile on the next start until the install succeeds.
     log "browser install failed; retrying on the next workspace start"
   fi
+elif [ "$(cat /etc/n8code/browser-profile 2>/dev/null || true)" != "$BROWSER_PROFILE_VERSION" ]; then
+  printf '%s\n' "$BROWSER_PROFILE_VERSION" > /etc/n8code/browser-profile
+  log "browser already installed"
 fi
 
 install -d -m 0755 /etc/firefox/policies
