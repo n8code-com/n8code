@@ -171,6 +171,10 @@ The profile ships one desktop transport:
   older images had an unknown baked password and returned 401.
 - `n8code-xfdesktop.service` keeps `xfdesktop` alive and the default
   `xfce4-desktop.xml` supplies the VNC-0 backdrop.
+- `/usr/local/bin/n8code-desktop-terminal` reads the workspace choice from
+  `~/.config/n8code/desktop-terminal` (written by the control plane) and opens
+  XFCE Terminal, XTerm or rxvt-unicode. The packaged XFCE entry and the
+  `TerminalEmulator` helper both route through it.
 - `DefaultTasksMax=infinity`, `UserTasksMax=infinity` and per-unit
   `TasksMax=infinity` remove the 153-task systemd cap that killed desktop apps.
 - light-locker is removed.

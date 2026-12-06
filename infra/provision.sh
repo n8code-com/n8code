@@ -19,8 +19,8 @@ apt-get "${APT_OPTS[@]}" install -y \
   build-essential python3 python3-venv python3-pip pipx \
   ripgrep fd-find htop tmux zsh \
   software-properties-common apt-transport-https \
-  xfce4 xfce4-terminal thunar dbus-x11 x11-xserver-utils x11-utils \
-  fonts-dejavu fonts-liberation \
+  xfce4 xfce4-terminal xterm rxvt-unicode thunar dbus-x11 \
+  x11-xserver-utils x11-utils fonts-dejavu fonts-liberation \
   openssh-server sudo ufw fail2ban
 
 # light-locker locks the session when the KasmVNC client disconnects and makes
@@ -159,8 +159,100 @@ systemctl enable ssh
 mkdir -p /etc/kasmvnc /etc/n8code
 cat > /etc/n8code/desktop.conf <<'EOF'
 N8CODE_DESKTOP_GEOMETRY=1920x1080
+N8CODE_DESKTOP_TERMINAL=xfce4-terminal
 EOF
 chmod 0644 /etc/n8code/desktop.conf
+
+# ---------- desktop terminal choice ----------
+# Settings → Terminals stores the choice in the workspace user's home. The
+# helper reads it (or the system default above) and falls back to XFCE
+# Terminal if the chosen app is missing or unknown. The packaged
+# xfce4-terminal entry and the XFCE terminal-helper both route through it.
+cat > /usr/local/bin/n8code-desktop-terminal <<'N8CODE_DESKTOP_TERMINAL'
+#!/bin/bash
+# Launch the GUI terminal selected in n8code Settings → Terminals.
+set -u
+config=""
+if [ -n "${HOME:-}" ] && [ -r "$HOME/.config/n8code/desktop-terminal" ]; then
+  config="$HOME/.config/n8code/desktop-terminal"
+elif [ -r /etc/n8code/desktop.conf ]; then
+  config=/etc/n8code/desktop.conf
+fi
+requested=""
+if [ -n "$config" ]; then
+  if [ "$config" = "/etc/n8code/desktop.conf" ]; then
+    requested=$(sed -n 's/^N8CODE_DESKTOP_TERMINAL=//p' "$config" 2>/dev/null | head -n 1)
+  else
+    requested=$(head -n 1 "$config" 2>/dev/null)
+  fi
+fi
+workdir=""
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = "--working-directory" ]; then
+    workdir="$arg"
+    previous=""
+    continue
+  fi
+  case "$arg" in
+    --working-directory=*) workdir="${arg#*=}" ;;
+    --working-directory) previous="--working-directory" ;;
+    *) ;;
+  esac
+done
+if [ -n "$workdir" ] && [ -d "$workdir" ]; then
+  cd "$workdir" 2>/dev/null || true
+fi
+case "$requested" in
+  xterm) exec xterm -fa Monospace -fs 12 -bg "#101418" -fg "#e6edf3" ;;
+  urxvt) exec urxvt -bg "#101418" -fg "#e6edf3" ;;
+  *) exec xfce4-terminal --disable-server ;;
+esac
+N8CODE_DESKTOP_TERMINAL
+chmod 0755 /usr/local/bin/n8code-desktop-terminal
+
+install -d -m 0755 /usr/share/xfce4/helpers
+cat > /usr/share/xfce4/helpers/n8code-terminal.desktop <<'EOF'
+[Desktop Entry]
+NoDisplay=true
+Version=1.0
+Type=X-XFCE-Helper
+Name=n8code Terminal
+Name[en]=n8code Terminal
+Icon=utilities-terminal
+X-XFCE-Category=TerminalEmulator
+X-XFCE-Binaries=n8code-desktop-terminal
+X-XFCE-Commands=%B
+X-XFCE-CommandsWithParameter=%B --working-directory=%s
+EOF
+chmod 0644 /usr/share/xfce4/helpers/n8code-terminal.desktop
+
+if [ -f /usr/share/applications/xfce4-terminal.desktop ]; then
+  sed -i 's|^Exec=.*|Exec=/usr/local/bin/n8code-desktop-terminal %F|' \
+    /usr/share/applications/xfce4-terminal.desktop
+fi
+
+if id -u dev >/dev/null 2>&1; then
+  install -d -m 0700 -o dev -g dev /home/dev/.config/xfce4
+  helpers=/home/dev/.config/xfce4/helpers.rc
+  # helpers.rc is a flat key=value file; the value names a desktop file in
+  # /usr/share/xfce4/helpers. No INI section or absolute path.
+  if [ -f "$helpers" ] && grep -q '^TerminalEmulator=' "$helpers"; then
+    sed -i 's/^TerminalEmulator=.*/TerminalEmulator=n8code-terminal/' "$helpers"
+  else
+    printf 'TerminalEmulator=n8code-terminal\n' >> "$helpers"
+  fi
+  chown dev:dev "$helpers"
+  chmod 0600 "$helpers"
+fi
+# Two quick Escape presses must reach the pane as two keys. The 500 ms tmux
+# default folds ESC+ESC into one alt+escape, which OpenCode's two-press
+# session interrupt does not match. The Agent launcher also sets this per
+# attach; the global file covers manual tmux sessions and older clients.
+cat > /etc/tmux.conf <<'EOF'
+set-option -g escape-time 10
+EOF
+chmod 0644 /etc/tmux.conf
 install -m 0644 /tmp/n8code-kasmvnc.yaml /etc/kasmvnc/kasmvnc.yaml
 install -m 0755 /tmp/n8code-xstartup /home/dev/.vnc/xstartup
 chown dev:dev /home/dev/.vnc/xstartup
