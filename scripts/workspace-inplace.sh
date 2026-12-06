@@ -19,7 +19,7 @@
 set -u
 export DEBIAN_FRONTEND=noninteractive
 
-VERSION="${N8CODE_PROFILE_VERSION:-2026.12.06-terminal-profiles}"
+VERSION="${N8CODE_PROFILE_VERSION:-2026.12.07-terminal-profiles}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
 
@@ -222,7 +222,7 @@ fi
 # that file and every common XFCE way of opening a terminal goes through it:
 # the packaged application entry, the XFCE TerminalEmulator helper (Thunar
 # "Open Terminal Here") and any panel launcher that uses either one.
-DESKTOP_TERMINAL_PROFILE_VERSION="1"
+DESKTOP_TERMINAL_PROFILE_VERSION="2"
 if [ "$(cat /etc/n8code/desktop-terminal-profile 2>/dev/null || true)" != "$DESKTOP_TERMINAL_PROFILE_VERSION" ]; then
   terminal_packages=()
   command -v xterm >/dev/null 2>&1 || terminal_packages+=(xterm)
@@ -292,8 +292,16 @@ N8CODE_XFCE_HELPER
   chmod 0644 /usr/share/xfce4/helpers/n8code-terminal.desktop
 
   if [ -f /usr/share/applications/xfce4-terminal.desktop ]; then
-    sed -i 's|^Exec=.*|Exec=/usr/local/bin/n8code-desktop-terminal %F|' \
+    # Only the main [Desktop Entry] Exec is replaced. The preferences action
+    # below still has to open xfce4-terminal itself.
+    sed -i '0,/^Exec=.*/s||Exec=/usr/local/bin/n8code-desktop-terminal %F|' \
       /usr/share/applications/xfce4-terminal.desktop
+    if grep -q '^\[Desktop Action preferences\]' /usr/share/applications/xfce4-terminal.desktop && \
+      sed -n '/^\[Desktop Action preferences\]/,/^\[/p' /usr/share/applications/xfce4-terminal.desktop | grep -q '^Exec=/usr/local/bin/n8code-desktop-terminal'; then
+      # Repair the first revision, which replaced every Exec= line.
+      sed -i '/^\[Desktop Action preferences\]/,/^\[/ s|^Exec=.*|Exec=xfce4-terminal --preferences|' \
+        /usr/share/applications/xfce4-terminal.desktop
+    fi
   fi
 
   if id -u dev >/dev/null 2>&1; then
