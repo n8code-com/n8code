@@ -41,6 +41,11 @@ ENABLE_FAIL2BAN="${N8CODE_FAIL2BAN:-1}"
 ENABLE_FORWARD_UNIT="${N8CODE_FORWARD_UNIT:-1}"
 ASSUME_YES="${N8CODE_ASSUME_YES:-0}"
 UPDATE="${N8CODE_UPDATE:-0}"
+IMAGE_VERSION="${N8CODE_IMAGE_VERSION:-}"
+IMAGE_FINGERPRINT="${N8CODE_IMAGE_FINGERPRINT:-}"
+IMAGE_SHA256="${N8CODE_IMAGE_SHA256:-}"
+IMAGE_URL="${N8CODE_IMAGE_URL:-}"
+CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.n8code.com}"
 
 log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m[n8code]\033[0m %s\n' "$*" >&2; }
@@ -54,6 +59,11 @@ Options:
   --image-file PATH       Golden image tarball (default: /var/lib/n8code/n8code-workspace.tar.gz)
   --image-remote REMOTE   Incus remote image, e.g. old:n8code-workspace
   --image-name NAME       Image alias (default: n8code-workspace)
+  --image-version VERSION Published image version (written to host.env)
+  --image-fingerprint FP   Published image fingerprint (written to host.env)
+  --image-sha256 SHA      Published image tarball sha256
+  --image-url URL         Published image URL for future updates
+  --control-plane URL     Control plane URL (default: https://api.n8code.com)
   --profile NAME          Instance profile (default: n8code-ws)
   --pool NAME             Storage pool (default: fast)
   --pool-size SIZE        Loop image size (default: 30G)
@@ -77,6 +87,11 @@ while [ $# -gt 0 ]; do
     --image-file) IMAGE_FILE="$2"; IMAGE_FILE_EXPLICIT=1; shift 2 ;;
     --image-remote) IMAGE_REMOTE="$2"; shift 2 ;;
     --image-name) IMAGE_NAME="$2"; shift 2 ;;
+    --image-version) IMAGE_VERSION="$2"; shift 2 ;;
+    --image-fingerprint) IMAGE_FINGERPRINT="$2"; shift 2 ;;
+    --image-sha256) IMAGE_SHA256="$2"; shift 2 ;;
+    --image-url) IMAGE_URL="$2"; shift 2 ;;
+    --control-plane) CONTROL_PLANE="$2"; shift 2 ;;
     --profile) PROFILE_NAME="$2"; shift 2 ;;
     --pool) POOL_NAME="$2"; shift 2 ;;
     --pool-size) POOL_SIZE="$2"; shift 2 ;;
@@ -471,6 +486,9 @@ fi
 # Record host facts for operators and future scripts
 # ---------------------------------------------------------------------------
 install -d -m 0755 /etc/n8code
+IMAGE_FP_FULL="$(incus image list "$IMAGE_NAME" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
+[ -n "$IMAGE_FINGERPRINT" ] || IMAGE_FINGERPRINT="$IMAGE_FP_FULL"
+[ -n "$IMAGE_URL" ] || IMAGE_URL="${CONTROL_PLANE%/}/api/fleet/image/n8code-workspace.tar.gz"
 cat > /etc/n8code/host.env <<EOF
 N8CODE_IMAGE=${IMAGE_NAME}
 N8CODE_PROFILE=${PROFILE_NAME}
@@ -478,13 +496,31 @@ N8CODE_POOL=${POOL_NAME}
 N8CODE_POOL_PATH=${POOL_PATH}
 N8CODE_LOOP_DEVICE=${LOOP_DEVICE}
 N8CODE_SSH_USER=${SSH_USER}
-N8CODE_IMAGE_FILE=${IMAGE_FILE}
+N8CODE_IMAGE_FILE=
+N8CODE_IMAGE_VERSION=${IMAGE_VERSION}
+N8CODE_IMAGE_FINGERPRINT=${IMAGE_FINGERPRINT}
+N8CODE_IMAGE_SHA256=${IMAGE_SHA256}
+N8CODE_IMAGE_URL=${IMAGE_URL}
+N8CODE_CONTROL_PLANE=${CONTROL_PLANE}
 N8CODE_ADMIN_CIDR=${ADMIN_CIDR}
 N8CODE_INSTALLER_URL=${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}
 N8CODE_INSTALLED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 N8CODE_UPDATED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
 chmod 0644 /etc/n8code/host.env
+# Keep the CLI and the passwordless update rule in sync. The rule lets the
+# control-plane Update button run `sudo -n /usr/local/bin/n8code update` as the
+# key-only host user; the CLI is served from the same public control plane.
+N8CODE_CLI_URL="${CONTROL_PLANE%/}/api/fleet/installer.sh"
+if curl -fsSL --retry 3 --connect-timeout 20 "$N8CODE_CLI_URL" -o /usr/local/bin/n8code.new 2>/dev/null; then
+  install -m 0755 /usr/local/bin/n8code.new /usr/local/bin/n8code
+  rm -f /usr/local/bin/n8code.new
+  if ! /usr/local/bin/n8code enable-updates --user "$SSH_USER"; then
+    warn "Could not enable passwordless updates for ${SSH_USER}; run n8code enable-updates as root once."
+  fi
+else
+  warn "Could not fetch the n8code CLI from ${N8CODE_CLI_URL}; updates will install it on the next successful run."
+fi
 # The new /etc/n8code/host.env is authoritative; remove the pre-rename config.
 rm -rf /etc/cloud9
 

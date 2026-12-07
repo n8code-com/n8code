@@ -30,7 +30,8 @@ usage() {
   cat <<'EOF'
 Usage:
   n8code install --enroll TOKEN   Enroll and install this server
-  n8code update                   Re-apply the latest public engine files
+  n8code update                   Download the current image and re-apply the host
+  n8code enable-updates           Allow the key-only host user to run updates
   n8code status                   Show the installed image/profile/user
 
 Install options:
@@ -80,85 +81,244 @@ run_status() {
 }
 
 run_update() {
-  local image_name="${N8CODE_IMAGE:-n8code-workspace}"
-  local profile_name="${N8CODE_PROFILE:-n8code-ws}"
-  if [ "$(id -u)" -ne 0 ]; then
-    if ! id -nG | tr ' ' '\n' | grep -qx incus-admin; then
-      die "Run as root or as a member of the incus-admin group."
-    fi
-    if ! incus profile show "$profile_name" >/dev/null 2>&1; then
-      # Adopt an existing workspace profile from a pre-rename install.
-      local legacy_profile
-      legacy_profile="$(incus profile list --format csv -c n 2>/dev/null \
-        | grep -E -- '-ws$' | grep -vx "$profile_name" | head -1 || true)"
-      if [ -n "$legacy_profile" ]; then
-        incus profile copy "$legacy_profile" "$profile_name" --refresh
-      fi
-    fi
-    if ! incus image alias list --format csv | cut -d, -f1 | grep -qx "$image_name"; then
-      local old_fingerprint
-      old_fingerprint="$(incus image alias list --format csv \
-        | awk -F, -v target="$image_name" '$1 ~ /-workspace$/ && $1 != target {print $2; exit}')"
-      [ -n "$old_fingerprint" ] || die "No ${image_name} image alias found."
-      incus image alias create "$image_name" "$old_fingerprint"
-    fi
-    log "Incus-only update complete (host user and systemd changes require root)"
-    return 0
-  fi
   local host_env
   host_env="$(find_host_env)"
-  [ -f "$host_env" ] || die "No $HOST_ENV found. Install this host first."
-  # shellcheck disable=SC1090
-  . "$host_env"
-  # Pre-rename host.env values are ignored: an update is the migration to the
-  # n8code names. A new /etc/n8code/host.env can still override the defaults.
-  N8CODE_IMAGE="${N8CODE_IMAGE:-n8code-workspace}"
-  N8CODE_PROFILE="${N8CODE_PROFILE:-n8code-ws}"
-  N8CODE_SSH_USER="${N8CODE_SSH_USER:-n8code}"
-  INSTALLER_URL="${N8CODE_INSTALLER_URL:-$INSTALLER_URL}"
-  local image_file="${N8CODE_IMAGE_FILE:-$IMAGE_PATH}"
-  if [ ! -f "$image_file" ]; then
-    local legacy_image
-    legacy_image="$(find /var/lib -maxdepth 3 -type f -name '*-workspace.tar.gz' 2>/dev/null | head -1)"
-    [ -n "$legacy_image" ] && image_file="$legacy_image"
+  if [ -f "$host_env" ]; then
+    # shellcheck disable=SC1090
+    . "$host_env"
   fi
-  local key_file="/home/${N8CODE_SSH_USER}/.ssh/authorized_keys"
+  local image_name="${N8CODE_IMAGE:-n8code-workspace}"
+  local profile_name="${N8CODE_PROFILE:-n8code-ws}"
+  local ssh_user="${N8CODE_SSH_USER:-${SUDO_USER:-n8code}}"
+  local control_plane="${N8CODE_CONTROL_PLANE:-$CONTROL_PLANE}"
+  control_plane="${control_plane%/}"
+  local installer_url="${N8CODE_INSTALLER_URL:-$INSTALLER_URL}"
+  local runtime_dir="/var/lib/n8code/runtime"
+  local update_tmp="/var/lib/n8code/n8code-workspace-update.tar.gz"
+
+  [ "$(id -u)" -eq 0 ] || die "Run as root: sudo n8code update"
+  command -v jq >/dev/null 2>&1 || die "jq is required. Re-run the host installer."
+  command -v incus >/dev/null 2>&1 || die "Incus is not installed."
+
+  progress_event() {
+    local stage="$1"
+    local percent="$2"
+    local done="${3:-0}"
+    local total="${4:-0}"
+    local speed="${5:-0}"
+    local eta="${6:-0}"
+    if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
+      printf '%s\n' "$(jq -cn \
+        --arg stage "$stage" \
+        --argjson percent "$percent" \
+        --argjson done "$done" \
+        --argjson total "$total" \
+        --argjson speed "$speed" \
+        --argjson eta "$eta" \
+        '{event:"progress",stage:$stage,percent:$percent,bytesDone:$done,bytesTotal:$total,speedBps:$speed,etaSeconds:$eta}')"
+    fi
+  }
+  stage_event() {
+    local stage="$1"
+    local message="${2:-}"
+    if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
+      printf '%s\n' "$(jq -cn --arg stage "$stage" --arg message "$message" \
+        '{event:"stage",stage:$stage,message:$message}')"
+    fi
+  }
+  fail_update() {
+    local message="$1"
+    if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
+      printf '%s\n' "$(jq -cn --arg message "$message" '{event:"error",message:$message}')"
+    fi
+    die "$message"
+  }
+
+  stage_event check "Checking the published workspace image"
+  local manifest
+  manifest="$(curl -fsSL --retry 3 --connect-timeout 20 "${control_plane}/api/fleet/image/manifest")" \
+    || fail_update "Could not read the image manifest from ${control_plane}"
+  local version fingerprint sha url size
+  version="$(jq -r '.version // empty' <<<"$manifest")"
+  fingerprint="$(jq -r '.fingerprint // empty' <<<"$manifest")"
+  sha="$(jq -r '.sha256 // empty' <<<"$manifest")"
+  url="$(jq -r '.url // empty' <<<"$manifest")"
+  size="$(jq -r '.sizeBytes // 0' <<<"$manifest")"
+  [ -n "$version" ] && [ -n "$fingerprint" ] && [ -n "$sha" ] && [ -n "$url" ] \
+    || fail_update "The image manifest is incomplete"
+
+  local current_fp
+  current_fp="$(incus image list "$image_name" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
+  local image_changed=0
+  if [ "$current_fp" = "$fingerprint" ]; then
+    stage_event image "Image ${version} is already installed"
+  else
+    image_changed=1
+    stage_event download "Downloading image ${version}"
+    rm -f "$update_tmp"
+    curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$update_tmp" "$url" &
+    local pid=$!
+    local last_done=0
+    local last_time
+    local now elapsed delta speed percent eta done
+    last_time="$(date +%s)"
+    while kill -0 "$pid" 2>/dev/null; do
+      done="$(stat -c%s "$update_tmp" 2>/dev/null || echo 0)"
+      now="$(date +%s)"
+      elapsed=$((now - last_time))
+      [ "$elapsed" -lt 1 ] && elapsed=1
+      delta=$((done - last_done))
+      [ "$delta" -lt 0 ] && delta=0
+      speed=$((delta / elapsed))
+      [ "$speed" -lt 1 ] && speed=1
+      if [ "${size:-0}" -gt 0 ]; then
+        percent=$((done * 100 / size))
+        [ "$percent" -gt 100 ] && percent=100
+        eta=$(((size - done) / speed))
+      else
+        percent=0
+        eta=0
+      fi
+      progress_event download "$percent" "$done" "$size" "$speed" "$eta"
+      last_done=$done
+      last_time=$now
+      sleep 1
+    done
+    if ! wait "$pid"; then
+      rm -f "$update_tmp"
+      fail_update "Image download failed"
+    fi
+    progress_event download 100 "$size" "$size" 0 0
+    stage_event verify "Verifying image ${version}"
+    printf '%s  %s\n' "$sha" "$update_tmp" | sha256sum -c - >/dev/null 2>&1 \
+      || { rm -f "$update_tmp"; fail_update "Image checksum mismatch"; }
+    stage_event import "Importing image ${version}"
+    timeout 900 incus image import "$update_tmp" --alias "$image_name" --reuse \
+      || { rm -f "$update_tmp"; fail_update "Image import failed"; }
+    incus image show "$image_name" \
+      | sed 's/^expires_at:.*/expires_at: 2099-01-01T00:00:00Z/' \
+      | incus image edit "$image_name" >/dev/null 2>&1 || true
+    rm -f "$update_tmp"
+    current_fp="$(incus image list "$image_name" --format json | jq -r '.[0].fingerprint // empty')"
+    [ "$current_fp" = "$fingerprint" ] \
+      || fail_update "The imported image does not match the manifest"
+  fi
+
+  local key_file="/home/${ssh_user}/.ssh/authorized_keys"
   if [ ! -s "$key_file" ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
     local sudo_home
     sudo_home="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-    if [ -n "$sudo_home" ] && [ -s "$sudo_home/.ssh/authorized_keys" ]; then
-      key_file="$sudo_home/.ssh/authorized_keys"
+    [ -n "$sudo_home" ] && [ -s "$sudo_home/.ssh/authorized_keys" ] \
+      && key_file="$sudo_home/.ssh/authorized_keys"
+  fi
+  [ -s "$key_file" ] || fail_update "No SSH public key found for ${ssh_user}"
+
+  stage_event host "Applying the host update"
+  local installer_path="/tmp/n8code-install-host.sh"
+  curl -fL --retry 3 --connect-timeout 20 -o "$installer_path" "$installer_url" \
+    || fail_update "Could not download the host installer"
+  chmod 0755 "$installer_path"
+  bash "$installer_path" --update --yes \
+    --ssh-pubkey-file "$key_file" \
+    --ssh-user "$ssh_user" \
+    --image-name "$image_name" \
+    --profile "$profile_name" \
+    --image-version "$version" \
+    --image-fingerprint "$fingerprint" \
+    --image-sha256 "$sha" \
+    --image-url "$url" \
+    --control-plane "$control_plane" \
+    || { rm -f "$installer_path"; fail_update "Host installer failed"; }
+  rm -f "$installer_path"
+
+  stage_event runtime "Updating the running workspaces"
+  mkdir -p "$runtime_dir"
+  local runtime_file
+  for runtime_file in workspace-inplace.sh n8code-history.mjs workspace-android.sh; do
+    curl -fsSL --retry 2 --connect-timeout 15 \
+      -o "${runtime_dir}/${runtime_file}" \
+      "${control_plane}/api/fleet/runtime/${runtime_file}" 2>/dev/null || true
+  done
+  local workspaces
+  local workspace
+  workspaces="$(incus list --format csv -c n,s | awk -F, '$1 ~ /^ws-/ && $2 == "RUNNING" {print $1}')"
+  if [ -n "$workspaces" ]; then
+    for workspace in $workspaces; do
+      stage_event workspace "Updating ${workspace}"
+      if [ -s "${runtime_dir}/n8code-history.mjs" ]; then
+        incus exec "$workspace" -- bash -c 'cat > /tmp/n8code-history' \
+          < "${runtime_dir}/n8code-history.mjs" 2>/dev/null || true
+        incus exec "$workspace" -- bash -c \
+          'test -f /tmp/n8code-history && install -m 0755 /tmp/n8code-history /usr/local/bin/n8code-history; rm -f /tmp/n8code-history' \
+          2>/dev/null || true
+      fi
+      if [ -s "${runtime_dir}/workspace-android.sh" ]; then
+        incus exec "$workspace" -- bash -c 'cat > /tmp/n8code-android' \
+          < "${runtime_dir}/workspace-android.sh" 2>/dev/null || true
+        incus exec "$workspace" -- bash -c \
+          'test -f /tmp/n8code-android && install -m 0755 /tmp/n8code-android /usr/local/bin/n8code-android; rm -f /tmp/n8code-android' \
+          2>/dev/null || true
+      fi
+      if [ -s "${runtime_dir}/workspace-inplace.sh" ]; then
+        incus exec "$workspace" -- bash -c 'cat > /tmp/workspace-inplace.sh' \
+          < "${runtime_dir}/workspace-inplace.sh" 2>/dev/null || true
+        incus exec "$workspace" -- bash /tmp/workspace-inplace.sh 2>/dev/null \
+          || warn "Profile update failed in ${workspace}"
+        incus exec "$workspace" -- rm -f /tmp/workspace-inplace.sh 2>/dev/null || true
+      fi
+      progress_event workspace 100 0 0 0 0
+    done
+  fi
+
+  progress_event done 100 "$size" "$size" 0 0
+  if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
+    printf '%s\n' "$(jq -cn --arg version "$version" \
+      --argjson restart "$([ "$image_changed" = "1" ] && echo true || echo false)" \
+      '{event:"done",version:$version,restartRequired:$restart}')"
+  fi
+  log "n8code update complete (${version})"
+  if [ "$image_changed" = "1" ]; then
+    log "Restart running workspaces to use the new image."
+  fi
+}
+
+run_enable_updates() {
+  [ "$(id -u)" -eq 0 ] || die "Run as root: sudo n8code enable-updates"
+  local user=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --user) user="${2:-}"; shift 2 ;;
+      --user=*) user="${1#*=}"; shift ;;
+      *) die "Unknown option: $1 (use --help)" ;;
+    esac
+  done
+  if [ -z "$user" ]; then
+    local host_env
+    host_env="$(find_host_env)"
+    if [ -f "$host_env" ]; then
+      user="$(grep -E '^N8CODE_SSH_USER=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
     fi
   fi
-  if [ ! -s "$key_file" ]; then
-    local legacy_key
-    legacy_key="$(find /home -mindepth 3 -maxdepth 3 -path '*/.ssh/authorized_keys' -type f 2>/dev/null | head -1)"
-    [ -n "$legacy_key" ] && key_file="$legacy_key"
+  user="${user:-${SUDO_USER:-n8code}}"
+  id -u "$user" >/dev/null 2>&1 || die "The host user ${user} does not exist."
+  install -d -m 0755 /etc/sudoers.d
+  cat > /etc/sudoers.d/n8code-update <<EOF
+# Managed by n8code: passwordless host updates for the key-only host user.
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update
+EOF
+  chmod 0440 /etc/sudoers.d/n8code-update
+  if ! visudo -cf /etc/sudoers.d/n8code-update >/dev/null 2>&1; then
+    rm -f /etc/sudoers.d/n8code-update
+    die "Invalid sudoers rule for ${user}"
   fi
-  [ -s "$key_file" ] || die "No SSH public key found for the n8code host user."
-  log "Fetching the latest host installer from ${INSTALLER_URL}"
-  curl -fL --retry 3 --connect-timeout 20 -o "$INSTALLER_PATH" "$INSTALLER_URL"
-  chmod 0755 "$INSTALLER_PATH"
-  local args=(--update --yes --ssh-pubkey-file "$key_file")
-  if [ -n "${N8CODE_IMAGE_FILE:-}" ] || ! incus image alias list --format csv | cut -d, -f1 | grep -qx "${N8CODE_IMAGE:-n8code-workspace}"; then
-    args+=(--image-file "$image_file")
-  fi
-  args+=(--image-name "${N8CODE_IMAGE:-n8code-workspace}")
-  args+=(--profile "${N8CODE_PROFILE:-n8code-ws}")
-  args+=(--ssh-user "${N8CODE_SSH_USER:-n8code}")
-  if [ -n "${N8CODE_ADMIN_CIDR:-}" ]; then
-    args+=(--admin-cidr "${N8CODE_ADMIN_CIDR}")
-  fi
-  bash "$INSTALLER_PATH" "${args[@]}"
-  rm -f "$INSTALLER_PATH"
-  install -m 0755 "$0" /usr/local/bin/n8code 2>/dev/null || true
-  log "n8code update complete"
+  log "n8code update is now passwordless for ${user}"
 }
 
 COMMAND="${1:-install}"
 case "$COMMAND" in
   install|enroll) [ "$#" -gt 0 ] && shift ;;
   update) shift; run_update "$@"; exit 0 ;;
+  enable-updates) shift; run_enable_updates "$@"; exit 0 ;;
   status) run_status; exit 0 ;;
   -h|--help|help) usage; exit 0 ;;
   --*) : ;;
@@ -334,7 +494,9 @@ log "Downloading the golden workspace image (about 4 GB)"
 download "$IMAGE_URL" "$IMAGE_PATH" "$IMAGE_SHA"
 
 log "Provisioning Incus, the workspace profile and the golden image"
-INSTALL_ARGS=(--image-file "$IMAGE_PATH" --ssh-pubkey-file "$KEY_PATH" --ssh-user n8code --yes)
+INSTALL_ARGS=(--image-file "$IMAGE_PATH" --ssh-pubkey-file "$KEY_PATH" --ssh-user n8code --yes
+  --image-version "$IMAGE_VERSION" --image-sha256 "$IMAGE_SHA" --image-url "$IMAGE_URL"
+  --control-plane "$CONTROL_PLANE")
 if [ -n "$ADMIN_CIDR" ]; then
   INSTALL_ARGS+=(--admin-cidr "$ADMIN_CIDR")
 fi

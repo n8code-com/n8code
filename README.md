@@ -49,21 +49,23 @@ After a change is pushed to this repository:
 sudo n8code update
 ```
 
-`update` re-fetches `install-host.sh`, re-applies the profile, units, image
-alias and SSH user, and preserves existing workspaces. The golden image is
-imported only when the tarball sha256 differs from the active alias, so
-unchanged hosts skip the 4 GB import. The settings are read from
-`/etc/n8code/host.env`.
+`update` fetches the public image manifest from the control plane, downloads
+the image only when its fingerprint differs from the active alias, verifies the
+sha256, imports it, and removes the temporary tarball. It then re-fetches
+`install-host.sh`, re-applies the profile, units, SSH user and image metadata,
+and applies the workspace runtime/profile to running `ws-*` containers. Existing
+workspaces keep their rootfs; restart them to pick up image-level changes.
 
-Hosts that only expose the key-only `incus-admin` user can run the same command
-without root:
+The installer keeps `/etc/n8code/host.env` current (`N8CODE_IMAGE_VERSION`,
+`N8CODE_IMAGE_FINGERPRINT`, `N8CODE_IMAGE_SHA256`, `N8CODE_CONTROL_PLANE`) and
+installs the passwordless update rule:
 
 ```bash
-./n8code update
+sudo /usr/local/bin/n8code enable-updates --user <host-user>
 ```
 
-That path updates the Incus profile and image alias and reports that host user
-and systemd changes still need root.
+No full image tarball is kept on the host. The Incus image store keeps the
+imported image for rollback and for running workspaces.
 
 ## Status
 
@@ -77,11 +79,12 @@ sudo n8code status
 | --- | --- |
 | `/etc/n8code/host.env` | Host facts and update source |
 | `/etc/n8code/agent.env` | Written inside each workspace at creation |
-| `/usr/local/bin/n8code` | Host CLI (`install`, `update`, `status`) |
+| `/usr/local/bin/n8code` | Host CLI (`install`, `update`, `enable-updates`, `status`) |
+| `/etc/sudoers.d/n8code-update` | Passwordless `n8code update` for the key-only host user |
 | `/usr/local/bin/n8code-session` | Lean desktop session launcher |
 | `/usr/local/bin/n8code-workspace-profile` | In-place workspace profile applier |
 | `/etc/systemd/system/n8code-*.service` | Workspace and host units |
-| `/var/lib/n8code` | Image tarball and installer working directory |
+| `/var/lib/n8code` | Update working directory and downloaded runtime files |
 
 The workspace image is built from `workspace/` and `infra/`. See
 [`infra/README.md`](infra/README.md).
@@ -90,6 +93,10 @@ The workspace image is built from `workspace/` and `infra/`. See
 
 - The host SSH user is key-only, has no password and is only in
   `incus-admin`.
+- `/etc/sudoers.d/n8code-update` allows that user to run only
+  `/usr/local/bin/n8code update` as root. This is intentional: the customer
+  Update button in the control plane runs it, and the user is already
+  `incus-admin`. The rule grants no other sudo commands.
 - The host root account is not used by the app.
 - Each workspace gets its own SSH key and agent token.
 - The control plane holds the fleet/host credentials; the desktop never
