@@ -1,0 +1,281 @@
+#!/usr/bin/env bash
+# N8code workspace backup helper.
+#
+# Runs inside the workspace as root. The control plane sends a JSON request on
+# stdin and the helper turns it into a restic invocation. Credentials are never
+# passed in argv and are never written under /home/dev.
+#
+# Commands: init | backup | snapshots | restore | forget | check | stats
+set -euo pipefail
+umask 077
+
+REQUEST="$(cat)"
+if ! command -v jq >/dev/null 2>&1; then
+  echo "jq is required in the workspace image" >&2
+  exit 127
+fi
+if ! command -v restic >/dev/null 2>&1; then
+  echo "restic is not installed in this workspace. Update the workspace image or start the workspace again." >&2
+  exit 127
+fi
+
+COMMAND="$(printf '%s' "$REQUEST" | jq -r '.command // empty')"
+REPOSITORY="$(printf '%s' "$REQUEST" | jq -r '.repository // empty')"
+PASSWORD="$(printf '%s' "$REQUEST" | jq -r '.password // empty')"
+KIND="$(printf '%s' "$REQUEST" | jq -r '.destination.kind // empty')"
+SCOPE="$(printf '%s' "$REQUEST" | jq -r '.options.scope // "smart"')"
+INCLUDE_VOLUMES="$(printf '%s' "$REQUEST" | jq -r '.options.includeVolumes // true')"
+KEEP_DAILY="$(printf '%s' "$REQUEST" | jq -r '.options.retentionDaily // 0')"
+KEEP_WEEKLY="$(printf '%s' "$REQUEST" | jq -r '.options.retentionWeekly // 0')"
+KEEP_MONTHLY="$(printf '%s' "$REQUEST" | jq -r '.options.retentionMonthly // 0')"
+SNAPSHOT_ID="$(printf '%s' "$REQUEST" | jq -r '.snapshotId // empty')"
+INCLUDE="$(printf '%s' "$REQUEST" | jq -r '.include // empty')"
+TARGET="$(printf '%s' "$REQUEST" | jq -r '.target // empty')"
+PROJECT_SLUG="$(printf '%s' "$REQUEST" | jq -r '.projectSlug // empty')"
+
+if [ -z "$COMMAND" ] || [ -z "$REPOSITORY" ] || [ -z "$PASSWORD" ]; then
+  echo "The backup request is incomplete" >&2
+  exit 2
+fi
+
+TMP="$(mktemp -d /run/n8code-backup.XXXXXX 2>/dev/null || mktemp -d)"
+chmod 700 "$TMP"
+cleanup() {
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+export RESTIC_REPOSITORY="$REPOSITORY"
+export RESTIC_PASSWORD="$PASSWORD"
+export RESTIC_CACHE_DIR="${RESTIC_CACHE_DIR:-/var/cache/n8code-backup}"
+mkdir -p "$RESTIC_CACHE_DIR"
+chmod 700 "$RESTIC_CACHE_DIR" 2>/dev/null || true
+
+RESTIC_OPTIONS=()
+
+case "$KIND" in
+  s3)
+    ENDPOINT="$(printf '%s' "$REQUEST" | jq -r '.destination.config.endpoint // ""')"
+    REGION="$(printf '%s' "$REQUEST" | jq -r '.destination.config.region // ""')"
+    PATH_STYLE="$(printf '%s' "$REQUEST" | jq -r '.destination.config.pathStyle // false')"
+    export AWS_ACCESS_KEY_ID="$(printf '%s' "$REQUEST" | jq -r '.secret.accessKeyId // empty')"
+    export AWS_SECRET_ACCESS_KEY="$(printf '%s' "$REQUEST" | jq -r '.secret.secretAccessKey // empty')"
+    SESSION_TOKEN="$(printf '%s' "$REQUEST" | jq -r '.secret.sessionToken // empty')"
+    if [ -n "$SESSION_TOKEN" ]; then
+      export AWS_SESSION_TOKEN="$SESSION_TOKEN"
+    fi
+    if [ -n "$REGION" ]; then
+      export AWS_DEFAULT_REGION="$REGION"
+      export AWS_REGION="$REGION"
+      RESTIC_OPTIONS+=(--option "s3.region=$REGION")
+    fi
+    if [ "$PATH_STYLE" = "true" ]; then
+      RESTIC_OPTIONS+=(--option "s3.bucket-lookup=path")
+    fi
+    if [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+      echo "The S3 destination is missing its access key" >&2
+      exit 2
+    fi
+    ;;
+  sftp)
+    HOST="$(printf '%s' "$REQUEST" | jq -r '.destination.config.host // empty')"
+    PORT="$(printf '%s' "$REQUEST" | jq -r '.destination.config.port // 22')"
+    USER_NAME="$(printf '%s' "$REQUEST" | jq -r '.destination.config.user // empty')"
+    FINGERPRINT="$(printf '%s' "$REQUEST" | jq -r '.destination.config.hostKeyFingerprint // empty')"
+    PRIVATE_KEY="$(printf '%s' "$REQUEST" | jq -r '.secret.privateKey // empty')"
+    SFTP_PASSWORD="$(printf '%s' "$REQUEST" | jq -r '.secret.password // empty')"
+    if [ -z "$HOST" ] || [ -z "$USER_NAME" ]; then
+      echo "The SFTP destination is missing its host or user" >&2
+      exit 2
+    fi
+    SSH_ARGS=(
+      -p "$PORT"
+      -o ConnectTimeout=15
+      -o ServerAliveInterval=15
+      -o ServerAliveCountMax=4
+    )
+    if [ -n "$PRIVATE_KEY" ]; then
+      printf '%s\n' "$PRIVATE_KEY" > "$TMP/ssh_key"
+      chmod 600 "$TMP/ssh_key"
+      SSH_ARGS+=(-o BatchMode=yes -i "$TMP/ssh_key")
+    elif [ -z "$SFTP_PASSWORD" ]; then
+      echo "The SFTP destination is missing its key or password" >&2
+      exit 2
+    else
+      SSH_ARGS+=(-o BatchMode=no)
+    fi
+    if [ -n "$FINGERPRINT" ]; then
+      if ! command -v ssh-keyscan >/dev/null 2>&1; then
+        echo "ssh-keyscan is required to verify the SFTP host key" >&2
+        exit 127
+      fi
+      : > "$TMP/known_hosts"
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        key_data="$(printf '%s\n' "$line" | awk '{print $3}')"
+        [ -n "$key_data" ] || continue
+        actual="SHA256:$(printf '%s' "$key_data" | base64 -d 2>/dev/null | openssl dgst -sha256 -binary | base64 | tr -d '=')"
+        if [ "$actual" = "$FINGERPRINT" ]; then
+          printf '%s\n' "$line" >> "$TMP/known_hosts"
+        fi
+      done < <(ssh-keyscan -p "$PORT" -T 15 "$HOST" 2>/dev/null || true)
+      if [ ! -s "$TMP/known_hosts" ]; then
+        echo "The SFTP host key did not match the saved fingerprint" >&2
+        exit 2
+      fi
+      SSH_ARGS+=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$TMP/known_hosts")
+    else
+      echo "The SFTP host key is not pinned. Run Test on the destination first." >&2
+      exit 2
+    fi
+    SSH_ARGS+=("$USER_NAME@$HOST")
+    if [ -n "$SFTP_PASSWORD" ]; then
+      if ! command -v sshpass >/dev/null 2>&1; then
+        echo "sshpass is required for SFTP password authentication" >&2
+        exit 127
+      fi
+      export SSHPASS="$SFTP_PASSWORD"
+      SSH_COMMAND="sshpass -e ssh ${SSH_ARGS[*]} -s sftp"
+    else
+      SSH_COMMAND="ssh ${SSH_ARGS[*]} -s sftp"
+    fi
+    RESTIC_OPTIONS+=(--option "sftp.command=$SSH_COMMAND")
+    ;;
+  *)
+    echo "Unsupported backup destination kind: $KIND" >&2
+    exit 2
+    ;;
+esac
+
+RESTIC=(restic "${RESTIC_OPTIONS[@]}")
+
+write_excludes() {
+  cat > "$TMP/excludes" <<'EXCLUDES'
+/proc
+/sys
+/dev
+/run
+/tmp
+/var/cache
+/home/dev/workspace/.restore-*
+EXCLUDES
+  if [ "$SCOPE" != "everything" ]; then
+    cat >> "$TMP/excludes" <<'EXCLUDES'
+**/node_modules
+**/.venv
+**/venv
+**/__pycache__
+**/.next
+**/.nuxt
+**/dist
+**/build
+**/target
+**/.cache
+**/.turbo
+**/.parcel-cache
+**/coverage
+**/.pnpm-store
+**/.yarn/cache
+/var/log
+EXCLUDES
+  fi
+}
+
+init_repo() {
+  local config_out
+  if config_out="$("${RESTIC[@]}" cat config 2>&1)"; then
+    return 0
+  fi
+  case "$config_out" in
+    *"wrong password"*|*"no key found"*)
+      echo "$config_out" >&2
+      return 1
+      ;;
+  esac
+  "${RESTIC[@]}" init
+}
+
+retention_args=()
+if [ "$KEEP_DAILY" -gt 0 ] 2>/dev/null; then retention_args+=(--keep-daily "$KEEP_DAILY"); fi
+if [ "$KEEP_WEEKLY" -gt 0 ] 2>/dev/null; then retention_args+=(--keep-weekly "$KEEP_WEEKLY"); fi
+if [ "$KEEP_MONTHLY" -gt 0 ] 2>/dev/null; then retention_args+=(--keep-monthly "$KEEP_MONTHLY"); fi
+
+case "$COMMAND" in
+  init)
+    init_repo
+    ;;
+  backup)
+    write_excludes
+    init_repo
+    "${RESTIC[@]}" unlock >/dev/null 2>&1 || true
+    backup_args=(backup --json --tag n8code --retry-lock 10m --exclude-file "$TMP/excludes")
+    if [ "$SCOPE" = "everything" ]; then
+      backup_args+=(--one-file-system /)
+    else
+      backup_args+=(
+        /home/dev
+        /etc/n8code
+        /opt
+        /srv
+        /root
+        /usr/local
+      )
+      if [ "$INCLUDE_VOLUMES" = "true" ] && [ -d /var/lib/docker/volumes ]; then
+        backup_args+=(/var/lib/docker/volumes)
+      fi
+    fi
+    "${RESTIC[@]}" "${backup_args[@]}"
+    if [ "${#retention_args[@]}" -gt 0 ]; then
+      "${RESTIC[@]}" forget --json --retry-lock 10m "${retention_args[@]}" --prune
+    fi
+    ;;
+  snapshots)
+    "${RESTIC[@]}" snapshots --json
+    ;;
+  restore)
+    if [ -z "$SNAPSHOT_ID" ] || [ -z "$INCLUDE" ] || [ -z "$TARGET" ]; then
+      echo "The restore request is incomplete" >&2
+      exit 2
+    fi
+    case "$TARGET" in
+      /home/dev/workspace/.restore-*) ;;
+      *)
+        echo "Refusing to restore outside the workspace staging folder" >&2
+        exit 2
+        ;;
+    esac
+    "${RESTIC[@]}" restore "$SNAPSHOT_ID" --target "$TARGET" --include "$INCLUDE"
+    if [ -n "$PROJECT_SLUG" ]; then
+      src="$TARGET/home/dev/workspace/$PROJECT_SLUG"
+      dest="$TARGET/$PROJECT_SLUG"
+      if [ -d "$src" ]; then
+        rm -rf "$dest"
+        mkdir -p "$dest"
+        cp -a "$src/." "$dest/"
+        rm -rf "$TARGET/home"
+      fi
+      chown -R dev:dev "$TARGET" 2>/dev/null || true
+      printf '{"message_type":"n8code","event":"restored","path":"%s"}\n' "$dest"
+    else
+      chown -R dev:dev "$TARGET" 2>/dev/null || true
+      printf '{"message_type":"n8code","event":"restored","path":"%s"}\n' "$TARGET"
+    fi
+    ;;
+  forget)
+    if [ -z "$SNAPSHOT_ID" ]; then
+      echo "The snapshot id is missing" >&2
+      exit 2
+    fi
+    "${RESTIC[@]}" forget --json --prune "$SNAPSHOT_ID"
+    ;;
+  check)
+    "${RESTIC[@]}" check --read-data-subset=5%
+    ;;
+  stats)
+    "${RESTIC[@]}" stats --json
+    ;;
+  *)
+    echo "Unknown backup command: $COMMAND" >&2
+    exit 2
+    ;;
+esac

@@ -18,6 +18,7 @@ apt-get "${APT_OPTS[@]}" install -y \
   git curl wget unzip zip jq ca-certificates gnupg lsb-release \
   build-essential python3 python3-venv python3-pip pipx \
   ripgrep fd-find htop tmux zsh \
+  restic sshpass \
   software-properties-common apt-transport-https \
   xfce4 xfce4-terminal xterm rxvt-unicode thunar dbus-x11 \
   x11-xserver-utils x11-utils fonts-dejavu fonts-liberation \

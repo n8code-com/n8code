@@ -11,11 +11,15 @@
 # The token is created by the authenticated n8code app (Servers -> Add server).
 set -euo pipefail
 
-CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.n8code.com}"
+CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.sg.n8code.com}"
+# `api.n8code.com` was the pre-regional alias. Hosts enrolled before the split
+# still carry it in /etc/n8code/host.env; map it to the canonical Singapore API
+# so the next `n8code update` rewrites host.env and the alias can be removed.
+CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.com}"
 TOKEN=""
 SERVER_NAME=""
 ADMIN_CIDR=""
-IMAGE_PATH="/var/lib/n8code/n8code-workspace.tar.gz"
+IMAGE_PATH="/var/lib/n8code/n8code.tar.gz"
 INSTALLER_PATH="/tmp/n8code-install-host.sh"
 KEY_PATH="/tmp/n8code-enroll.pub"
 WORK_DIR="/var/lib/n8code"
@@ -36,7 +40,7 @@ Usage:
 
 Install options:
   --enroll TOKEN          One-time enrollment token from the n8code app.
-  --control-plane URL     API base URL (default https://api.n8code.com).
+  --control-plane URL     API base URL (default https://api.sg.n8code.com).
   --name NAME             Server label override.
   --admin-cidr CIDR       Extra fail2ban allow-list CIDR.
   --yes                   Skip the confirmation prompt.
@@ -87,14 +91,16 @@ run_update() {
     # shellcheck disable=SC1090
     . "$host_env"
   fi
-  local image_name="${N8CODE_IMAGE:-n8code-workspace}"
+  local image_name="${N8CODE_IMAGE:-n8code}"
+  local legacy_image_name="${N8CODE_LEGACY_IMAGE:-n8code-workspace}"
   local profile_name="${N8CODE_PROFILE:-n8code-ws}"
   local ssh_user="${N8CODE_SSH_USER:-${SUDO_USER:-n8code}}"
   local control_plane="${N8CODE_CONTROL_PLANE:-$CONTROL_PLANE}"
   control_plane="${control_plane%/}"
+  # Legacy alias from hosts enrolled before the regional split.
+  control_plane="${control_plane/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.com}"
   local installer_url="${N8CODE_INSTALLER_URL:-$INSTALLER_URL}"
-  local runtime_dir="/var/lib/n8code/runtime"
-  local update_tmp="/var/lib/n8code/n8code-workspace-update.tar.gz"
+  local update_tmp="/var/lib/n8code/n8code-update.tar.gz"
 
   [ "$(id -u)" -eq 0 ] || die "Run as root: sudo n8code update"
   command -v jq >/dev/null 2>&1 || die "jq is required. Re-run the host installer."
@@ -193,6 +199,22 @@ run_update() {
     printf '%s  %s\n' "$sha" "$update_tmp" | sha256sum -c - >/dev/null 2>&1 \
       || { rm -f "$update_tmp"; fail_update "Image checksum mismatch"; }
     stage_event import "Importing image ${version}"
+    # A host created before the pool growth can have less free pool space than
+    # the image needs. The checksum is already verified, so deleting the
+    # previous image is safe: containers keep their own rootfs volumes.
+    local pool_name pool_mount free_kb image_kb
+    pool_name="$(incus profile device get "$profile_name" root pool 2>/dev/null || echo fast)"
+    pool_mount="/var/lib/incus/storage-pools/${pool_name}"
+    if [ -d "$pool_mount" ]; then
+      free_kb="$(df -Pk "$pool_mount" | awk 'NR==2 {print $4}')"
+      image_kb=$(( $(stat -c%s "$update_tmp") / 1024 ))
+      if [ "$free_kb" -lt $(( image_kb + 524288 )) ] \
+        && incus image alias list --format csv | cut -d, -f1 | grep -qx "$image_name"; then
+        stage_event import "Freeing space: removing the previous ${image_name} image"
+        incus image delete "$image_name" 2>/dev/null \
+          || warn "Could not remove the previous image; the import may fail"
+      fi
+    fi
     timeout 900 incus image import "$update_tmp" --alias "$image_name" --reuse \
       || { rm -f "$update_tmp"; fail_update "Image import failed"; }
     incus image show "$image_name" \
@@ -202,6 +224,10 @@ run_update() {
     current_fp="$(incus image list "$image_name" --format json | jq -r '.[0].fingerprint // empty')"
     [ "$current_fp" = "$fingerprint" ] \
       || fail_update "The imported image does not match the manifest"
+    if [ "$image_name" != "$legacy_image_name" ] \
+      && incus image alias list --format csv | cut -d, -f1 | grep -qx "$legacy_image_name"; then
+      incus image alias delete "$legacy_image_name" >/dev/null 2>&1 || true
+    fi
   fi
 
   local key_file="/home/${ssh_user}/.ssh/authorized_keys"
@@ -231,45 +257,9 @@ run_update() {
     || { rm -f "$installer_path"; fail_update "Host installer failed"; }
   rm -f "$installer_path"
 
-  stage_event runtime "Updating the running workspaces"
-  mkdir -p "$runtime_dir"
-  local runtime_file
-  for runtime_file in workspace-inplace.sh n8code-history.mjs workspace-android.sh; do
-    curl -fsSL --retry 2 --connect-timeout 15 \
-      -o "${runtime_dir}/${runtime_file}" \
-      "${control_plane}/api/fleet/runtime/${runtime_file}" 2>/dev/null || true
-  done
-  local workspaces
-  local workspace
-  workspaces="$(incus list --format csv -c n,s | awk -F, '$1 ~ /^ws-/ && $2 == "RUNNING" {print $1}')"
-  if [ -n "$workspaces" ]; then
-    for workspace in $workspaces; do
-      stage_event workspace "Updating ${workspace}"
-      if [ -s "${runtime_dir}/n8code-history.mjs" ]; then
-        incus exec "$workspace" -- bash -c 'cat > /tmp/n8code-history' \
-          < "${runtime_dir}/n8code-history.mjs" 2>/dev/null || true
-        incus exec "$workspace" -- bash -c \
-          'test -f /tmp/n8code-history && install -m 0755 /tmp/n8code-history /usr/local/bin/n8code-history; rm -f /tmp/n8code-history' \
-          2>/dev/null || true
-      fi
-      if [ -s "${runtime_dir}/workspace-android.sh" ]; then
-        incus exec "$workspace" -- bash -c 'cat > /tmp/n8code-android' \
-          < "${runtime_dir}/workspace-android.sh" 2>/dev/null || true
-        incus exec "$workspace" -- bash -c \
-          'test -f /tmp/n8code-android && install -m 0755 /tmp/n8code-android /usr/local/bin/n8code-android; rm -f /tmp/n8code-android' \
-          2>/dev/null || true
-      fi
-      if [ -s "${runtime_dir}/workspace-inplace.sh" ]; then
-        incus exec "$workspace" -- bash -c 'cat > /tmp/workspace-inplace.sh' \
-          < "${runtime_dir}/workspace-inplace.sh" 2>/dev/null || true
-        incus exec "$workspace" -- bash /tmp/workspace-inplace.sh 2>/dev/null \
-          || warn "Profile update failed in ${workspace}"
-        incus exec "$workspace" -- rm -f /tmp/workspace-inplace.sh 2>/dev/null || true
-      fi
-      progress_event workspace 100 0 0 0 0
-    done
-  fi
-
+  # Updates are host-level only. Running workspaces keep their rootfs and are
+  # updated by the control plane's workspace profile on their next start; this
+  # command never writes into a running workspace.
   progress_event done 100 "$size" "$size" 0 0
   if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
     printf '%s\n' "$(jq -cn --arg version "$version" \
@@ -503,7 +493,7 @@ fi
 bash "$INSTALLER_PATH" "${INSTALL_ARGS[@]}"
 
 INCUS_VERSION="$(incus version 2>/dev/null | head -1 | awk '{print $NF}' || true)"
-IMAGE_FINGERPRINT="$(incus image list n8code-workspace --format csv -c f 2>/dev/null | head -1 | cut -d, -f1 || true)"
+IMAGE_FINGERPRINT="$(incus image list n8code --format csv -c f 2>/dev/null | head -1 | cut -d, -f1 || true)"
 
 log "Reporting the server to the fleet"
 COMPLETE_PAYLOAD="$(jq -n \

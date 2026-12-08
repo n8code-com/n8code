@@ -19,29 +19,27 @@ plane, not copied into the host installer. See `AGENTS.md` and `plans/README.md`
 | Android AVD runtime helper | `scripts/workspace-android.sh` |
 | Android SDK/AVD image bake | `scripts/workspace-android-bake.sh` |
 | Stable image manifest | `data/stable-image.json` (gitignored, host-local) |
-| Exported image | `data/n8code-workspace.tar.gz` (gitignored, ~4.1 GB) |
+| Exported image | `data/n8code.tar.gz` (gitignored, ~4.3 GB) |
 
-The current exported image is `n8code-workspace` fingerprint
-`d8247c7708f4…`, version `2026.12.02-environments` (4.3 GB). It removes noVNC,
-xrdp and Selkies and makes KasmVNC the only desktop transport. It still bakes
-the Android SDK 35, emulator, the `n8code` AVD and scrcpy 5.0.1 in addition to
-the lean Phase 1 profile, and installs Firefox 161.0 from the Mozilla deb
-repository, `xdg-utils`, a display-aware `/usr/local/bin/xdg-open` wrapper and
-Firefox policies. It adds `mise` 2026.12.0 and `uv` 0.13.12 for declarative
-project environments, with `mise activate` and shims for the `dev` user (UID
-1001). The image was deleted from OVH and Contabo on 2026-12-02 at the user's
-request and must be imported under the `n8code-workspace` alias before a host
-can create a workspace. The control plane also installs
-`/usr/local/bin/n8code-android` on start for workspaces that predate the image
-and applies the browser profile when Firefox or the wrapper is missing. Hosts
-without `/dev/kvm` keep the image but run the AVD only in software mode.
+The current exported image is `n8code`, version
+`2026.12.09-agent-runtimes` (~4.3 GB). It keeps the KasmVNC-only desktop,
+Android SDK 35/emulator/`n8code` AVD, Firefox, the Docker/CRIU checkpoint
+runtime, `mise` and `uv`. It bakes **no agent CLI**. The image carries the base
+agent runtimes only (`node`/`npm`, `python3`/`pipx`, `uv`, `git`, `curl`); the
+Agent panel installs the selected CLI from its official source inside the
+workspace on first use and launches it with full-permission flags. The old
+`n8code-workspace` alias is migrated automatically by the host installer. The
+control plane also installs `/usr/local/bin/n8code-android` on start for
+workspaces that predate the image and applies the browser profile when Firefox
+or the wrapper is missing. Hosts without `/dev/kvm` keep the image but run the
+AVD only in software mode.
 
 ## Hosted server enrollment
 
 `get.n8code.com` is served by Caddy and rewrites `/` to the control plane's
 `/api/fleet/installer.sh`. The wrapper (`scripts/get-n8code-install.sh`) claims a
 one-time token, downloads `scripts/install-incus-host.sh` and the current image
-from `/api/fleet/image/n8code-workspace.tar.gz`, verifies both sha256 values,
+from `/api/fleet/image/n8code.tar.gz`, verifies both sha256 values,
 runs the host installer, and reports completion. Enrollment tokens are created
 by the authenticated app (`POST /api/fleet/enrollments`) and expire after 30
 minutes. See `plans/host-enrollment.md`.
@@ -52,9 +50,9 @@ Run this as the `n8code` host user (or root); `/var/lib/n8code` is normally
 root/ubuntu-owned and not writable by `n8code`.
 
 ```bash
-incus image export n8code-workspace /home/n8code/n8code-workspace --quiet
-sha256sum /home/n8code/n8code-workspace.tar.gz
-# copy the .tar.gz to data/n8code-workspace.tar.gz on the control-plane machine
+incus image export n8code /home/n8code/n8code --quiet
+sha256sum /home/n8code/n8code.tar.gz
+# copy the .tar.gz to data/n8code.tar.gz on the control-plane machine
 ```
 
 ## Build/update notes
@@ -62,46 +60,61 @@ sha256sum /home/n8code/n8code-workspace.tar.gz
 There is no fully reproducible Incus image build script yet. `infra/incus/provision.sh`
 is a package-list/starting point copied from the old Packer build; it still
 expects uploaded `/tmp/n8code-*` files and enables UFW, so it is not used by the
-stable image. Agent CLIs (OpenCode, Claude Code, Codex, Gemini, aider) are not
-installed by the image; the control plane installs the current release on first
-use. The image is patched by launching a temporary container from the
-current alias, applying `scripts/workspace-inplace.sh`, then publishing:
+stable image. Agent CLIs are **not** baked; the control plane installs the
+selected CLI from its official source on first use. The image is patched by
+launching a temporary container from the current alias, applying
+`scripts/workspace-inplace.sh`, then publishing:
 
 ```bash
-incus init n8code-workspace ws-image-patch -p n8code-ws --quiet
-incus start ws-image-patch
+incus init n8code n8code-image-patch -p n8code-ws --quiet
+incus start n8code-image-patch
 # Install the local history helper before the profile runs so it can enable
 # n8code-history.service. The control plane also uploads it at workspace start.
 # Public engine path: workspace/agent/n8code-history.mjs. Private app checkout:
 # images/workspace/agent/n8code-history.mjs.
-incus file push workspace/agent/n8code-history.mjs ws-image-patch/tmp/n8code-history
-incus exec ws-image-patch -- install -m 0755 /tmp/n8code-history /usr/local/bin/n8code-history
+incus file push workspace/agent/n8code-history.mjs n8code-image-patch/tmp/n8code-history
+incus exec n8code-image-patch -- install -m 0755 /tmp/n8code-history /usr/local/bin/n8code-history
+# Install the customer backup helper. `workspace-inplace.sh` installs restic,
+# sshpass and this helper from /tmp/n8code-backup.
+incus file push workspace/backup/n8code-backup n8code-image-patch/tmp/n8code-backup
 # Run the script by path so it installs itself as
 # /usr/local/bin/n8code-workspace-profile as well as applying the profile.
-incus exec ws-image-patch -- bash -c 'cat > /tmp/workspace-inplace.sh' < scripts/workspace-inplace.sh
-incus exec ws-image-patch -- bash /tmp/workspace-inplace.sh
+incus exec n8code-image-patch -- bash -c 'cat > /tmp/workspace-inplace.sh' < scripts/workspace-inplace.sh
+incus exec n8code-image-patch -- bash /tmp/workspace-inplace.sh
+# Verify the backup runtime before publishing.
+incus exec n8code-image-patch -- bash -lc 'command -v restic; test -x /usr/local/bin/n8code-backup && echo backup-ok; restic version | head -1'
+# Verify the agent runtimes (no agent CLI is baked).
+incus exec n8code-image-patch -- bash -lc 'command -v node npm pipx uv git curl; echo runtimes-ok'
 # Install the Android AVD runtime helper (the control plane also installs it at
 # workspace start, but the image should carry it).
-incus file push scripts/workspace-android.sh ws-image-patch/tmp/n8code-android
-incus exec ws-image-patch -- install -m 0755 /tmp/n8code-android /usr/local/bin/n8code-android
+incus file push scripts/workspace-android.sh n8code-image-patch/tmp/n8code-android
+incus exec n8code-image-patch -- install -m 0755 /tmp/n8code-android /usr/local/bin/n8code-android
 # Bake the Android SDK, emulator and the n8code AVD. This downloads roughly
 # 3-4 GB and adds about 6 GB to the image. Do not boot the AVD before publish:
 # first boot writes a multi-gigabyte userdata image. The script also installs
 # scrcpy 5.x from upstream because Ubuntu's 1.25 cannot drive Android 15.
-incus file push scripts/workspace-android-bake.sh ws-image-patch/tmp/workspace-android-bake.sh
-incus exec ws-image-patch -- bash /tmp/workspace-android-bake.sh
+incus file push scripts/workspace-android-bake.sh n8code-image-patch/tmp/workspace-android-bake.sh
+incus exec n8code-image-patch -- bash /tmp/workspace-android-bake.sh
 # Bake the checkpoint runtime (Docker 27.5.1 + containerd 1.7.27 + CRIU). The
 # patch instance must inherit the privileged/seccomp-off n8code-ws profile.
-incus file push scripts/workspace-checkpoint-runtime.sh ws-image-patch/usr/local/bin/n8code-checkpoint-runtime
-incus exec ws-image-patch -- chmod 0755 /usr/local/bin/n8code-checkpoint-runtime
-incus exec ws-image-patch -- env N8CODE_ALLOW_DOCKER_RESTART=1 /usr/local/bin/n8code-checkpoint-runtime
+incus file push scripts/workspace-checkpoint-runtime.sh n8code-image-patch/usr/local/bin/n8code-checkpoint-runtime
+incus exec n8code-image-patch -- chmod 0755 /usr/local/bin/n8code-checkpoint-runtime
+incus exec n8code-image-patch -- env N8CODE_ALLOW_DOCKER_RESTART=1 /usr/local/bin/n8code-checkpoint-runtime
 # Do not bake the watcher's runtime history from the patch container.
-incus exec ws-image-patch -- systemctl stop n8code-history.service || true
-incus exec ws-image-patch -- rm -rf /home/dev/.n8code/history
-incus stop ws-image-patch
-incus publish ws-image-patch --alias n8code-workspace --reuse --expire 2099-01-01T00:00:00Z
-incus delete --force ws-image-patch
+incus exec n8code-image-patch -- systemctl stop n8code-history.service || true
+incus exec n8code-image-patch -- rm -rf /home/dev/.n8code/history
+incus stop n8code-image-patch
+incus publish n8code-image-patch --alias n8code --reuse --expire 2099-01-01T00:00:00Z
+incus delete --force n8code-image-patch
 ```
+
+### Storage pool growth
+
+`install-host.sh` now grows the btrfs loop pool into the host's unused disk on
+every install and update. It leaves a **10 GB host reserve**, caps the pool at
+80% of the disk, never shrinks, and grows online with `truncate` + `losetup -c`
++ `btrfs filesystem resize max`. Existing containers and their data are not
+moved. Override the reserve with `N8CODE_POOL_RESERVE_GB` (default `10`).
 
 ### Local history
 
@@ -128,19 +141,19 @@ For a profile-only change like this one, start from the current Android alias
 and skip the Android/checkpoint bake steps after verifying the inherited files:
 
 ```bash
-incus init n8code-workspace ws-image-patch-firefox -p n8code-ws --quiet
-incus start ws-image-patch-firefox
-incus exec ws-image-patch-firefox -- bash -c 'cat > /tmp/workspace-inplace.sh' < scripts/workspace-inplace.sh
-incus exec ws-image-patch-firefox -- bash /tmp/workspace-inplace.sh
-incus exec ws-image-patch-firefox -- bash -lc 'firefox --version; command -v xdg-open; test -x /usr/local/bin/n8code-android && echo android-ok'
+incus init n8code n8code-image-patch-firefox -p n8code-ws --quiet
+incus start n8code-image-patch-firefox
+incus exec n8code-image-patch-firefox -- bash -c 'cat > /tmp/workspace-inplace.sh' < scripts/workspace-inplace.sh
+incus exec n8code-image-patch-firefox -- bash /tmp/workspace-inplace.sh
+incus exec n8code-image-patch-firefox -- bash -lc 'firefox --version; command -v xdg-open; test -x /usr/local/bin/n8code-android && echo android-ok'
 # -> Mozilla Firefox 161.0; /usr/local/bin/xdg-open; android-ok
 
 # Optional desktop smoke test (clean the test profile afterwards):
-incus exec ws-image-patch-firefox -- systemctl start n8code-kasmvnc
-incus exec ws-image-patch-firefox -- runuser -u dev -- env HOME=/home/dev DISPLAY=:1 /usr/local/bin/xdg-open http://127.0.0.1:6080
-incus exec ws-image-patch-firefox -- bash -lc 'rm -rf /home/dev/.mozilla /home/dev/.cache/mozilla /home/dev/.vnc/ws-image-patch-firefox:1.*'
-incus stop ws-image-patch-firefox
-incus publish ws-image-patch-firefox --alias n8code-workspace --reuse --expire 2099-01-01T00:00:00Z
+incus exec n8code-image-patch-firefox -- systemctl start n8code-kasmvnc
+incus exec n8code-image-patch-firefox -- runuser -u dev -- env HOME=/home/dev DISPLAY=:1 /usr/local/bin/xdg-open http://127.0.0.1:6080
+incus exec n8code-image-patch-firefox -- bash -lc 'rm -rf /home/dev/.mozilla /home/dev/.cache/mozilla /home/dev/.vnc/n8code-image-patch-firefox:1.*'
+incus stop n8code-image-patch-firefox
+incus publish n8code-image-patch-firefox --alias n8code --reuse --expire 2099-01-01T00:00:00Z
 ```
 
 Firefox logs `Sandbox: CanCreateUserNamespace() unshare(CLONE_NEWPID): EPERM` in

@@ -14,7 +14,7 @@
 # Run as root on the target host:
 #
 #   sudo ./install-host.sh \
-#     --image-file /var/lib/n8code/n8code-workspace.tar.gz \
+#     --image-file /var/lib/n8code/n8code.tar.gz \
 #     --ssh-pubkey-file /root/n8code.pub \
 #     --admin-cidr 203.0.113.0/24
 set -euo pipefail
@@ -24,14 +24,16 @@ export DEBIAN_FRONTEND
 export NEEDRESTART_MODE=l
 export NEEDRESTART_SUSPEND=1
 
-IMAGE_NAME="${N8CODE_IMAGE:-n8code-workspace}"
-IMAGE_FILE="${N8CODE_IMAGE_FILE:-/var/lib/n8code/n8code-workspace.tar.gz}"
+IMAGE_NAME="${N8CODE_IMAGE:-n8code}"
+LEGACY_IMAGE_NAME="${N8CODE_LEGACY_IMAGE:-n8code-workspace}"
+IMAGE_FILE="${N8CODE_IMAGE_FILE:-/var/lib/n8code/n8code.tar.gz}"
 IMAGE_FILE_EXPLICIT="${N8CODE_IMAGE_FILE:+1}"
 IMAGE_FILE_EXPLICIT="${IMAGE_FILE_EXPLICIT:-0}"
 IMAGE_REMOTE="${N8CODE_IMAGE_REMOTE:-}"
 PROFILE_NAME="${N8CODE_PROFILE:-n8code-ws}"
 POOL_NAME="${N8CODE_POOL:-fast}"
 POOL_SIZE="${N8CODE_POOL_SIZE:-30G}"
+POOL_RESERVE_GB="${N8CODE_POOL_RESERVE_GB:-10}"
 POOL_PATH="${N8CODE_POOL_PATH:-/var/lib/incus/fast.img}"
 SSH_USER="${N8CODE_SSH_USER:-n8code}"
 SSH_PUBKEY_FILE="${N8CODE_SSH_PUBKEY_FILE:-}"
@@ -45,7 +47,7 @@ IMAGE_VERSION="${N8CODE_IMAGE_VERSION:-}"
 IMAGE_FINGERPRINT="${N8CODE_IMAGE_FINGERPRINT:-}"
 IMAGE_SHA256="${N8CODE_IMAGE_SHA256:-}"
 IMAGE_URL="${N8CODE_IMAGE_URL:-}"
-CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.n8code.com}"
+CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.sg.n8code.com}"
 
 log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m[n8code]\033[0m %s\n' "$*" >&2; }
@@ -56,17 +58,17 @@ usage() {
 Usage: install-incus-host.sh [options]
 
 Options:
-  --image-file PATH       Golden image tarball (default: /var/lib/n8code/n8code-workspace.tar.gz)
-  --image-remote REMOTE   Incus remote image, e.g. old:n8code-workspace
-  --image-name NAME       Image alias (default: n8code-workspace)
+  --image-file PATH       Golden image tarball (default: /var/lib/n8code/n8code.tar.gz)
+  --image-remote REMOTE   Incus remote image, e.g. old:n8code
+  --image-name NAME       Image alias (default: n8code)
   --image-version VERSION Published image version (written to host.env)
   --image-fingerprint FP   Published image fingerprint (written to host.env)
   --image-sha256 SHA      Published image tarball sha256
   --image-url URL         Published image URL for future updates
-  --control-plane URL     Control plane URL (default: https://api.n8code.com)
+  --control-plane URL     Control plane URL (default: https://api.sg.n8code.com)
   --profile NAME          Instance profile (default: n8code-ws)
   --pool NAME             Storage pool (default: fast)
-  --pool-size SIZE        Loop image size (default: 30G)
+  --pool-size SIZE        Initial loop image size (default: 30G)
   --pool-path PATH        Loop image path (default: /var/lib/incus/fast.img)
   --ssh-user NAME         App SSH user (default: n8code)
   --ssh-pubkey-file PATH  Public key for the app user
@@ -108,6 +110,17 @@ while [ $# -gt 0 ]; do
     *) die "Unknown option: $1 (use --help)" ;;
   esac
 done
+
+# `api.n8code.com` was the pre-regional alias. Map it to the canonical
+# Singapore API so a host update rewrites /etc/n8code/host.env.
+CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.com}"
+
+# The golden image alias is now `n8code`. Existing host.env files still carry
+# `n8code-workspace`; migrate the name here so a first update rolls forward.
+if [ "$IMAGE_NAME" = "$LEGACY_IMAGE_NAME" ]; then
+  log "Migrating legacy image alias ${LEGACY_IMAGE_NAME} to n8code"
+  IMAGE_NAME="n8code"
+fi
 
 [ "$(id -u)" -eq 0 ] || die "Run as root (sudo)."
 . /etc/os-release
@@ -249,6 +262,46 @@ else
   incus storage list --format csv -c n | grep -qx "$POOL_NAME" \
     || die "Storage pool ${POOL_NAME} was not created. Check: incus storage list; journalctl -u incus"
 fi
+
+# ---------------------------------------------------------------------------
+# Grow the btrfs loop pool into the host's unused disk
+# ---------------------------------------------------------------------------
+# The original 30G loop image left most VPS disks unused. Grow it on every
+# install and update, always leaving a host reserve and never shrinking.
+# `truncate` only extends the sparse loop file; btrfs allocates the new blocks
+# as they are written. Existing containers and their data are untouched.
+grow_pool() {
+  local loopdev mountpoint current_kb avail_kb total_kb reserve_kb grow_kb target_kb cap_kb
+  [ -f "$POOL_PATH" ] || return 0
+  loopdev="$(losetup -j "$POOL_PATH" | cut -d: -f1 | head -1)"
+  [ -n "$loopdev" ] || return 0
+  mountpoint="/var/lib/incus/storage-pools/${POOL_NAME}"
+  [ -d "$mountpoint" ] || return 0
+  current_kb=$(( $(stat -c%s "$POOL_PATH") / 1024 ))
+  avail_kb=$(df -Pk / | awk 'NR==2 {print $4}')
+  total_kb=$(df -Pk / | awk 'NR==2 {print $2}')
+  reserve_kb=$(( POOL_RESERVE_GB * 1024 * 1024 ))
+  grow_kb=$(( avail_kb - reserve_kb ))
+  if [ "$grow_kb" -le 0 ]; then
+    warn "Storage pool growth skipped: $((avail_kb / 1024 / 1024))G free on /, reserve ${POOL_RESERVE_GB}G"
+    return 0
+  fi
+  target_kb=$(( current_kb + grow_kb ))
+  cap_kb=$(( total_kb * 80 / 100 ))
+  [ "$target_kb" -gt "$cap_kb" ] && target_kb="$cap_kb"
+  if [ "$target_kb" -le "$current_kb" ]; then
+    return 0
+  fi
+  log "Growing storage pool ${POOL_NAME} from $((current_kb / 1024 / 1024))G to $((target_kb / 1024 / 1024))G"
+  truncate -s "${target_kb}K" "$POOL_PATH" || { warn "Could not extend ${POOL_PATH}"; return 0; }
+  losetup -c "$loopdev" 2>/dev/null || true
+  if ! btrfs filesystem resize max "$mountpoint" >/dev/null 2>&1; then
+    warn "Could not grow btrfs on ${mountpoint}"
+    return 0
+  fi
+  df -h "$mountpoint" | tail -1
+}
+grow_pool || warn "Storage pool growth failed; continuing with the current size"
 
 # ---------------------------------------------------------------------------
 # n8code-ws profile
@@ -407,6 +460,15 @@ if incus image show "$IMAGE_NAME" | grep -q '^expires_at: [0-9]'; then
     || warn "Could not extend expires_at; run: incus image edit ${IMAGE_NAME}"
 fi
 
+# Remove the pre-rename alias after the new one exists. Deleting an alias does
+# not delete the image or any container created from it.
+if [ "$IMAGE_NAME" != "$LEGACY_IMAGE_NAME" ] \
+  && incus image alias list --format csv | cut -d, -f1 | grep -qx "$LEGACY_IMAGE_NAME"; then
+  log "Removing legacy image alias ${LEGACY_IMAGE_NAME}"
+  incus image alias delete "$LEGACY_IMAGE_NAME" \
+    || warn "Could not delete legacy alias ${LEGACY_IMAGE_NAME}"
+fi
+
 # ---------------------------------------------------------------------------
 # Key-only app user
 # ---------------------------------------------------------------------------
@@ -488,7 +550,7 @@ fi
 install -d -m 0755 /etc/n8code
 IMAGE_FP_FULL="$(incus image list "$IMAGE_NAME" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
 [ -n "$IMAGE_FINGERPRINT" ] || IMAGE_FINGERPRINT="$IMAGE_FP_FULL"
-[ -n "$IMAGE_URL" ] || IMAGE_URL="${CONTROL_PLANE%/}/api/fleet/image/n8code-workspace.tar.gz"
+[ -n "$IMAGE_URL" ] || IMAGE_URL="${CONTROL_PLANE%/}/api/fleet/image/n8code.tar.gz"
 cat > /etc/n8code/host.env <<EOF
 N8CODE_IMAGE=${IMAGE_NAME}
 N8CODE_PROFILE=${PROFILE_NAME}
