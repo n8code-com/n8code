@@ -469,6 +469,14 @@ if [ "$IMAGE_NAME" != "$LEGACY_IMAGE_NAME" ] \
     || warn "Could not delete legacy alias ${LEGACY_IMAGE_NAME}"
 fi
 
+# Remove untagged image templates left behind by the alias migration. Containers
+# keep their own rootfs volumes, so this never deletes a workspace or its data.
+incus image list --format csv -c l,f 2>/dev/null \
+  | awk -F, '$1 == "" && $2 != "" {print $2}' \
+  | while read -r stale_fp; do
+      [ -n "$stale_fp" ] && incus image delete "$stale_fp" >/dev/null 2>&1 || true
+    done
+
 # ---------------------------------------------------------------------------
 # Key-only app user
 # ---------------------------------------------------------------------------
