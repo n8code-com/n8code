@@ -643,6 +643,7 @@ rm -rf /usr/share/novnc
 # helpers; disable and remove them so nothing wakes up under the old name.
 systemctl disable --now \
   cloud9-kasmvnc cloud9-xfdesktop cloud9-opencode cloud9-agent 2>/dev/null || true
+rm -f /etc/ssh/sshd_config.d/99-cloud9-sessions.conf
 rm -f /usr/local/bin/cloud9-kasmvnc /usr/local/bin/cloud9-session \
   /usr/local/bin/cloud9-xfdesktop /usr/local/bin/cloud9-opencode \
   /usr/local/bin/cloud9-agent /usr/local/bin/cloud9-workspace-profile \
