@@ -1,0 +1,26 @@
+[Unit]
+Description=N8code edge router
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=n8code
+Group=n8code
+Environment=N8CODE_EDGE_ROUTES=/etc/n8code/routes.json
+Environment=N8CODE_EDGE_PORT=8080
+Environment=N8CODE_EDGE_ASK_PORT=8081
+EnvironmentFile=-/etc/n8code/edge.env
+ExecStart=/usr/bin/node /opt/n8code/edge/router.mjs
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -18,6 +18,10 @@ plane, not copied into the host installer. See `AGENTS.md` and `plans/README.md`
 | KasmVNC desktop | `images/workspace/config/n8code-kasmvnc.sh` |
 | Android AVD runtime helper | `scripts/workspace-android.sh` |
 | Android SDK/AVD image bake | `scripts/workspace-android-bake.sh` |
+| Site runtime server | `workspace/site/server.mjs` |
+| Per-host edge router | `workspace/edge/router.mjs`, `workspace/edge/Caddyfile` |
+| Site image bake | `scripts/site-image-bake.sh` |
+| Site runtime in-place update | `scripts/site-inplace.sh` |
 | Stable image manifest | `data/stable-image.json` (gitignored, host-local) |
 | Exported image | `data/n8code.tar.gz` (gitignored, ~4.3 GB) |
 
@@ -43,6 +47,42 @@ from `/api/fleet/image/n8code.tar.gz`, verifies both sha256 values,
 runs the host installer, and reports completion. Enrollment tokens are created
 by the authenticated app (`POST /api/fleet/enrollments`) and expire after 30
 minutes. See `plans/host-enrollment.md`.
+
+## Site runtime and per-host edge
+
+The deploy product uses one optional public image, `n8code-site`, for both
+per-site Incus containers and the per-host `n8code-edge` container:
+
+- `workspace/site/server.mjs` serves a static deployment or proxies to the app
+  in a site container on port 8080.
+- `workspace/edge/router.mjs` maps a verified Host to a site container's
+  `private-ip:8080`, handles WebSocket traffic and answers Caddy's on-demand TLS
+  ask request. It holds no site data.
+- `workspace/edge/Caddyfile` is the direct-mode TLS front. On shared hosts
+  (OVH Singapore, Contabo Europe) the existing front Caddy/HAProxy keeps
+  80/443 and proxies to the edge router on 8080; Caddy is disabled there.
+
+Bake the image on an Incus host:
+
+```bash
+sudo bash scripts/site-image-bake.sh
+incus image export n8code-site /var/lib/n8code/n8code-site --quiet
+sha256sum /var/lib/n8code/n8code-site.tar.gz
+```
+
+The control plane publishes the tarball and a `data/stable-site-image.json`
+manifest. The public updater downloads it only when the manifest contains a
+matching `site` object and imports it before re-running the host installer. The
+installer creates the unprivileged `n8code-site` profile and the
+`n8code-edge` container; it never creates per-site containers. The private
+control plane creates one `site-<id>` container per activated site, writes
+`/etc/n8code/site.json`, enables `n8code-site.service` and pushes the edge route
+table.
+
+Direct hosts get Incus proxy devices for 80/443. Shared hosts keep the existing
+front and need a one-time fallback to the edge container's bridge address; that
+fallback is applied by the private control-plane deploy, not by the public host
+updater, so a host update cannot break mail, Forgejo or the control plane.
 
 ## Export the current image
 
@@ -77,6 +117,9 @@ incus exec n8code-image-patch -- install -m 0755 /tmp/n8code-history /usr/local/
 # Install the customer backup helper. `workspace-inplace.sh` installs restic,
 # sshpass and this helper from /tmp/n8code-backup.
 incus file push workspace/backup/n8code-backup n8code-image-patch/tmp/n8code-backup
+# Install the deploy helper. `workspace-inplace.sh` installs it from
+# /tmp/n8code-deploy.
+incus file push workspace/deploy/n8code-deploy n8code-image-patch/tmp/n8code-deploy
 # Run the script by path so it installs itself as
 # /usr/local/bin/n8code-workspace-profile as well as applying the profile.
 incus exec n8code-image-patch -- bash -c 'cat > /tmp/workspace-inplace.sh' < scripts/workspace-inplace.sh

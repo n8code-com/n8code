@@ -1,0 +1,24 @@
+# N8code edge TLS front (direct mode).
+#
+# The edge container owns host ports 80/443 only when they are free. On shared
+# hosts (OVH Singapore, Contabo Europe) the existing front Caddy/HAProxy keeps
+# 80/443 and proxies unknown hosts to the edge router on :8080 instead; Caddy is
+# disabled there by the host installer.
+#
+# On-demand TLS asks the local route agent before issuing a certificate. The
+# agent only approves domains that the control plane has verified and pushed
+# into /etc/n8code/routes.json.
+{
+	on_demand_tls {
+		ask http://127.0.0.1:8081/ask
+	}
+}
+
+https:// {
+	tls {
+		on_demand
+	}
+	encode zstd gzip
+	header -Server
+	reverse_proxy 127.0.0.1:8080
+}

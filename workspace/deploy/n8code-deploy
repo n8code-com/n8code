@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# N8code deploy helper (runs inside the workspace as the project user).
+#
+# Builds a project and packs the output so the control plane can move it to the
+# site container. This is the manual/CLI counterpart of the dashboard Deploy
+# button; it never uploads anything by itself and never sees site credentials.
+#
+#   n8code-deploy --project ~/workspace/my-app --build "npm run build" --output dist
+#   n8code-deploy --project ~/workspace/my-app --output dist --archive /tmp/site.tar.gz
+set -euo pipefail
+
+PROJECT=""
+BUILD=""
+OUTPUT="dist"
+ARCHIVE=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --project) PROJECT="${2:-}"; shift 2 ;;
+    --build) BUILD="${2:-}"; shift 2 ;;
+    --output) OUTPUT="${2:-}"; shift 2 ;;
+    --archive) ARCHIVE="${2:-}"; shift 2 ;;
+    -h|--help)
+      sed -n '2,20p' "$0"
+      exit 0
+      ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+[ -n "$PROJECT" ] || { echo "--project is required" >&2; exit 2; }
+[ -d "$PROJECT" ] || { echo "Project directory not found: $PROJECT" >&2; exit 2; }
+case "$OUTPUT" in
+  /*|*..*) echo "--output must be a relative path inside the project" >&2; exit 2 ;;
+esac
+
+cd "$PROJECT"
+if [ -n "$BUILD" ]; then
+  echo "n8code-deploy: $BUILD"
+  bash -lc "$BUILD"
+fi
+
+[ -d "$PROJECT/$OUTPUT" ] || {
+  echo "Build output directory not found: $PROJECT/$OUTPUT" >&2
+  exit 1
+}
+
+if [ -z "$ARCHIVE" ]; then
+  ARCHIVE="/tmp/n8code-site-$(date +%Y%m%d-%H%M%S).tar.gz"
+fi
+tar -C "$PROJECT/$OUTPUT" -czf "$ARCHIVE" .
+printf '%s\n' "$ARCHIVE"

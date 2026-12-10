@@ -1,0 +1,25 @@
+[Unit]
+Description=N8code site runtime
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=n8code
+Group=n8code
+Environment=N8CODE_SITE_CONFIG=/etc/n8code/site.json
+Environment=N8CODE_SITE_PORT=8080
+ExecStart=/usr/bin/node /opt/n8code/site/server.mjs
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/srv/n8code-site
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

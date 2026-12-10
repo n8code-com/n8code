@@ -48,6 +48,18 @@ IMAGE_FINGERPRINT="${N8CODE_IMAGE_FINGERPRINT:-}"
 IMAGE_SHA256="${N8CODE_IMAGE_SHA256:-}"
 IMAGE_URL="${N8CODE_IMAGE_URL:-}"
 CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.sg.n8code.com}"
+SITE_IMAGE_NAME="${N8CODE_SITE_IMAGE:-n8code-site}"
+SITE_IMAGE_FILE="${N8CODE_SITE_IMAGE_FILE:-}"
+SITE_IMAGE_REMOTE="${N8CODE_SITE_IMAGE_REMOTE:-}"
+SITE_IMAGE_VERSION="${N8CODE_SITE_IMAGE_VERSION:-}"
+SITE_IMAGE_FINGERPRINT="${N8CODE_SITE_IMAGE_FINGERPRINT:-}"
+SITE_IMAGE_SHA256="${N8CODE_SITE_IMAGE_SHA256:-}"
+SITE_IMAGE_URL="${N8CODE_SITE_IMAGE_URL:-}"
+SITE_PROFILE="${N8CODE_SITE_PROFILE:-n8code-site}"
+EDGE_CONTAINER="${N8CODE_EDGE_CONTAINER:-n8code-edge}"
+EDGE_MODE="${N8CODE_EDGE_MODE:-auto}"
+SITE_IMAGE_AVAILABLE=0
+EDGE_MODE_ACTUAL="off"
 
 log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m[n8code]\033[0m %s\n' "$*" >&2; }
@@ -65,6 +77,16 @@ Options:
   --image-fingerprint FP   Published image fingerprint (written to host.env)
   --image-sha256 SHA      Published image tarball sha256
   --image-url URL         Published image URL for future updates
+  --site-image-file PATH  Optional n8code-site image tarball
+  --site-image-remote REM Incus remote image for n8code-site
+  --site-image-name NAME  Site/edge image alias (default: n8code-site)
+  --site-image-version V  Published site image version
+  --site-image-fingerprint FP  Published site image fingerprint
+  --site-image-sha256 SHA Published site image sha256
+  --site-image-url URL    Published site image URL
+  --site-profile NAME     Site/edge profile (default: n8code-site)
+  --edge-mode MODE        auto, direct, shared or off (default: auto)
+  --edge-container NAME   Edge container name (default: n8code-edge)
   --control-plane URL     Control plane URL (default: https://api.sg.n8code.com)
   --profile NAME          Instance profile (default: n8code-ws)
   --pool NAME             Storage pool (default: fast)
@@ -93,6 +115,16 @@ while [ $# -gt 0 ]; do
     --image-fingerprint) IMAGE_FINGERPRINT="$2"; shift 2 ;;
     --image-sha256) IMAGE_SHA256="$2"; shift 2 ;;
     --image-url) IMAGE_URL="$2"; shift 2 ;;
+    --site-image-file) SITE_IMAGE_FILE="$2"; shift 2 ;;
+    --site-image-remote) SITE_IMAGE_REMOTE="$2"; shift 2 ;;
+    --site-image-name) SITE_IMAGE_NAME="$2"; shift 2 ;;
+    --site-image-version) SITE_IMAGE_VERSION="$2"; shift 2 ;;
+    --site-image-fingerprint) SITE_IMAGE_FINGERPRINT="$2"; shift 2 ;;
+    --site-image-sha256) SITE_IMAGE_SHA256="$2"; shift 2 ;;
+    --site-image-url) SITE_IMAGE_URL="$2"; shift 2 ;;
+    --site-profile) SITE_PROFILE="$2"; shift 2 ;;
+    --edge-mode) EDGE_MODE="$2"; shift 2 ;;
+    --edge-container) EDGE_CONTAINER="$2"; shift 2 ;;
     --control-plane) CONTROL_PLANE="$2"; shift 2 ;;
     --profile) PROFILE_NAME="$2"; shift 2 ;;
     --pool) POOL_NAME="$2"; shift 2 ;;
@@ -178,7 +210,7 @@ for source_file in /etc/apt/sources.list.d/*; do
 done
 apt-get update
 apt-get install -y --no-install-recommends \
-  ca-certificates curl gnupg lsb-release jq \
+  ca-certificates curl gnupg lsb-release jq python3-minimal \
   btrfs-progs util-linux iptables iproute2 \
   openssh-server fail2ban systemd
 
@@ -478,6 +510,221 @@ incus image list --format csv -c l,f 2>/dev/null \
     done
 
 # ---------------------------------------------------------------------------
+# Site runtime image, profile and per-host edge router
+# ---------------------------------------------------------------------------
+# These are optional on a host update: a control plane that has not published
+# the site image yet must still be able to update workspace hosts. When the
+# image is present, the edge container and the site profile are created and
+# kept current. Per-site containers are created by the private control plane
+# from the same image.
+if [ -n "$SITE_IMAGE_FILE" ] && [ -f "$SITE_IMAGE_FILE" ]; then
+  CURRENT_SITE_FP="$(incus image list "$SITE_IMAGE_NAME" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
+  if [ -n "$SITE_IMAGE_FINGERPRINT" ] && [ "$CURRENT_SITE_FP" = "$SITE_IMAGE_FINGERPRINT" ]; then
+    log "Site image ${SITE_IMAGE_NAME} is already installed"
+  else
+    log "Importing site image ${SITE_IMAGE_FILE}"
+    timeout 900 incus image import "$SITE_IMAGE_FILE" --alias "$SITE_IMAGE_NAME" --reuse \
+      || warn "Site image import failed; site hosting stays disabled on this host"
+    incus image show "$SITE_IMAGE_NAME" 2>/dev/null \
+      | sed 's/^expires_at:.*/expires_at: 2099-01-01T00:00:00Z/' \
+      | incus image edit "$SITE_IMAGE_NAME" >/dev/null 2>&1 || true
+  fi
+elif [ -n "$SITE_IMAGE_REMOTE" ]; then
+  if ! incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAME"; then
+    log "Copying site image from ${SITE_IMAGE_REMOTE}"
+    incus image copy "$SITE_IMAGE_REMOTE" local: --alias "$SITE_IMAGE_NAME" \
+      || warn "Could not copy the site image; site hosting stays disabled"
+  fi
+fi
+
+if incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAME"; then
+  SITE_IMAGE_AVAILABLE=1
+  ACTUAL_SITE_FP="$(incus image list "$SITE_IMAGE_NAME" --format json | jq -r '.[0].fingerprint // empty')"
+  [ -n "$ACTUAL_SITE_FP" ] && SITE_IMAGE_FINGERPRINT="$ACTUAL_SITE_FP"
+  log "Site runtime image ${SITE_IMAGE_NAME} ready (${SITE_IMAGE_FINGERPRINT:0:12})"
+
+  if ! incus profile show "$SITE_PROFILE" >/dev/null 2>&1; then
+    incus profile create "$SITE_PROFILE"
+  fi
+  # Site containers and the edge router are unprivileged. They do not need
+  # Docker, KVM, CRIU or the workspace profile. The control plane may override
+  # CPU/RAM per site container, but the default keeps a static site small.
+  incus profile set "$SITE_PROFILE" limits.cpu=1
+  incus profile set "$SITE_PROFILE" limits.memory=256MiB
+  incus profile set "$SITE_PROFILE" security.nesting=false
+  incus profile set "$SITE_PROFILE" security.privileged=false
+  if incus profile device get "$SITE_PROFILE" root pool >/dev/null 2>&1; then
+    incus profile device set "$SITE_PROFILE" root pool="$POOL_NAME"
+    incus profile device set "$SITE_PROFILE" root size=2GB
+  else
+    incus profile device add "$SITE_PROFILE" root disk path=/ pool="$POOL_NAME" size=2GB
+  fi
+  if incus profile device get "$SITE_PROFILE" eth0 network >/dev/null 2>&1; then
+    incus profile device set "$SITE_PROFILE" eth0 network=incusbr0
+  else
+    incus profile device add "$SITE_PROFILE" eth0 nic network=incusbr0 name=eth0
+  fi
+
+  if [ "$EDGE_MODE" = "auto" ]; then
+    if ss -ltnH 'sport = :80' 2>/dev/null | grep -q . \
+      || ss -ltnH 'sport = :443' 2>/dev/null | grep -q .; then
+      EDGE_MODE="shared"
+    else
+      EDGE_MODE="direct"
+    fi
+  fi
+  case "$EDGE_MODE" in
+    direct|shared|off) ;;
+    *) die "Invalid --edge-mode '${EDGE_MODE}' (use auto, direct, shared or off)" ;;
+  esac
+  EDGE_MODE_ACTUAL="$EDGE_MODE"
+
+  if [ "$EDGE_MODE" = "off" ]; then
+    log "Edge router disabled by --edge-mode off"
+  else
+    EDGE_EXISTED=0
+    if incus info "$EDGE_CONTAINER" >/dev/null 2>&1; then
+      EDGE_EXISTED=1
+      EXISTING_EDGE_FP="$(incus config get "$EDGE_CONTAINER" user.n8code.site_image_fingerprint 2>/dev/null || true)"
+      if [ -n "$SITE_IMAGE_FINGERPRINT" ] && [ -n "$EXISTING_EDGE_FP" ] && [ "$EXISTING_EDGE_FP" != "$SITE_IMAGE_FINGERPRINT" ]; then
+        log "Recreating ${EDGE_CONTAINER} for site image ${SITE_IMAGE_FINGERPRINT:0:12}"
+        incus file pull "$EDGE_CONTAINER/etc/n8code/routes.json" /tmp/n8code-edge-routes.json >/dev/null 2>&1 || true
+        incus stop "$EDGE_CONTAINER" >/dev/null 2>&1 || true
+        incus delete --force "$EDGE_CONTAINER" >/dev/null 2>&1 || true
+        EDGE_EXISTED=0
+      fi
+    fi
+
+    if [ "$EDGE_EXISTED" = "0" ]; then
+      log "Creating ${EDGE_CONTAINER} from ${SITE_IMAGE_NAME} (${EDGE_MODE} mode)"
+      incus init "$SITE_IMAGE_NAME" "$EDGE_CONTAINER" -p "$SITE_PROFILE" --quiet
+      incus config set "$EDGE_CONTAINER" boot.autostart=true
+      incus config set "$EDGE_CONTAINER" user.n8code.role=edge
+      incus config set "$EDGE_CONTAINER" user.n8code.site_image_fingerprint "$SITE_IMAGE_FINGERPRINT"
+    fi
+
+    incus start "$EDGE_CONTAINER" >/dev/null 2>&1 || true
+    timeout 30 incus exec "$EDGE_CONTAINER" -- systemctl is-system-running --wait >/dev/null 2>&1 || true
+    if [ -s /tmp/n8code-edge-routes.json ]; then
+      incus file push /tmp/n8code-edge-routes.json "$EDGE_CONTAINER/etc/n8code/routes.json" >/dev/null 2>&1 || true
+      rm -f /tmp/n8code-edge-routes.json
+    fi
+
+    EDGE_ASK_HOST="127.0.0.1"
+    [ "$EDGE_MODE" = "shared" ] && EDGE_ASK_HOST="0.0.0.0"
+    incus exec "$EDGE_CONTAINER" -- bash -c \
+      "printf 'N8CODE_EDGE_ASK_HOST=%s\\n' '${EDGE_ASK_HOST}' > /etc/n8code/edge.env; chown root:n8code /etc/n8code/edge.env; chmod 0644 /etc/n8code/edge.env" \
+      >/dev/null 2>&1 || true
+
+    if [ "$EDGE_MODE" = "direct" ]; then
+      incus exec "$EDGE_CONTAINER" -- systemctl enable --now n8code-edge.service n8code-edge-caddy.service >/dev/null 2>&1 || warn "Could not enable the edge services"
+      if incus config device get "$EDGE_CONTAINER" http listen >/dev/null 2>&1; then
+        incus config device set "$EDGE_CONTAINER" http listen=tcp:0.0.0.0:80 connect=tcp:127.0.0.1:80
+      else
+        incus config device add "$EDGE_CONTAINER" http proxy listen=tcp:0.0.0.0:80 connect=tcp:127.0.0.1:80
+      fi
+      if incus config device get "$EDGE_CONTAINER" https listen >/dev/null 2>&1; then
+        incus config device set "$EDGE_CONTAINER" https listen=tcp:0.0.0.0:443 connect=tcp:127.0.0.1:443
+      else
+        incus config device add "$EDGE_CONTAINER" https proxy listen=tcp:0.0.0.0:443 connect=tcp:127.0.0.1:443
+      fi
+    else
+      incus exec "$EDGE_CONTAINER" -- systemctl disable --now n8code-edge-caddy.service >/dev/null 2>&1 || true
+      incus exec "$EDGE_CONTAINER" -- systemctl enable --now n8code-edge.service >/dev/null 2>&1 || warn "Could not enable the edge router"
+      incus config device remove "$EDGE_CONTAINER" http >/dev/null 2>&1 || true
+      incus config device remove "$EDGE_CONTAINER" https >/dev/null 2>&1 || true
+    fi
+    # Pick up edge.env changes (ask host, port) on an already-running container.
+    incus exec "$EDGE_CONTAINER" -- systemctl restart n8code-edge.service >/dev/null 2>&1 || true
+
+    EDGE_IP="$(incus list "$EDGE_CONTAINER" --format json 2>/dev/null | jq -r '.[0].state.network.eth0.addresses[]? | select(.family=="inet") | .address' | head -1 || true)"
+    if [ "$EDGE_MODE" = "shared" ]; then
+      log "Edge router is in shared mode on ${EDGE_IP:-<container ip>}:8080; point the host front proxy at it"
+    else
+      log "Edge router owns host 80/443 (direct mode)"
+    fi
+
+    # Stable front-proxy endpoints for the two shared hosts.
+    # OVH Singapore: Caddy lives inside n8code-cp. An Incus proxy device on
+    # that container exposes 127.0.0.1:8080 inside the container and forwards
+    # to the host's edge router.
+    if [ -n "$EDGE_IP" ] && incus info n8code-cp >/dev/null 2>&1; then
+      if incus config device get n8code-cp n8code-sites listen >/dev/null 2>&1; then
+        incus config device set n8code-cp n8code-sites listen=tcp:127.0.0.1:8080 connect=tcp:${EDGE_IP}:8080 bind=instance \
+          || warn "Could not update the n8code-cp site-edge proxy device"
+      else
+        incus config device add n8code-cp n8code-sites proxy listen=tcp:127.0.0.1:8080 connect=tcp:${EDGE_IP}:8080 bind=instance \
+          || warn "Could not add the n8code-cp site-edge proxy device"
+      fi
+    fi
+
+    # Contabo Europe: Caddy runs in the apiraven Docker network and reaches the
+    # host through its Docker gateway (the preview proxy already uses the same
+    # address). Publish the edge router there.
+    DOCKER_GATEWAY="$(ip -4 addr show docker0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -1)"
+    if [ -n "$EDGE_IP" ] && [ -n "${DOCKER_GATEWAY:-}" ]; then
+      if incus config device get "$EDGE_CONTAINER" sites-proxy listen >/dev/null 2>&1; then
+        incus config device set "$EDGE_CONTAINER" sites-proxy listen=tcp:${DOCKER_GATEWAY}:8080 connect=tcp:127.0.0.1:8080 \
+          || warn "Could not update the Docker-gateway site proxy"
+      else
+        incus config device add "$EDGE_CONTAINER" sites-proxy proxy listen=tcp:${DOCKER_GATEWAY}:8080 connect=tcp:127.0.0.1:8080 \
+          || warn "Could not add the Docker-gateway site proxy"
+      fi
+    fi
+
+    # Contabo's shared apiraven Caddy has an n8code catch-all block for
+    # previews. Point that block at the edge router so customer domains reach
+    # their site containers. The preview wildcard has its own block and keeps
+    # proxying to 8788. Validate before reloading; restore on failure.
+    if [ -f /opt/apiraven/Caddyfile ] && command -v docker >/dev/null 2>&1 \
+      && docker inspect apiraven-caddy >/dev/null 2>&1; then
+      CADDYFILE=/opt/apiraven/Caddyfile
+      CADDY_BACKUP="${CADDYFILE}.bak-sites-$(date +%Y%m%d-%H%M%S)"
+      cp -a "$CADDYFILE" "$CADDY_BACKUP"
+      if python3 - "$CADDYFILE" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+marker = "# n8code preview on-demand"
+start = text.find(marker)
+if start < 0:
+    sys.exit(0)
+block_start = text.find("https:// {", start)
+if block_start < 0:
+    sys.exit(1)
+block_end = text.find("\n}", block_start)
+if block_end < 0:
+    sys.exit(1)
+block = text[block_start : block_end + 2]
+if "172.19.0.1:8080" in block:
+    sys.exit(0)
+new = block.replace("reverse_proxy 172.19.0.1:8788", "reverse_proxy 172.19.0.1:8080")
+if new == block:
+    sys.exit(1)
+open(path, "w", encoding="utf-8", newline="\n").write(
+    text[:block_start] + new + text[block_end + 2 :]
+)
+PY
+      then
+        if docker exec apiraven-caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+          docker exec apiraven-caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 \
+            || docker restart apiraven-caddy >/dev/null 2>&1 || true
+          log "Pointed the Contabo n8code Caddy catch-all at the edge router"
+        else
+          cp -a "$CADDY_BACKUP" "$CADDYFILE"
+          warn "Caddy rejected the site-edge fallback; restored the previous Caddyfile"
+        fi
+      else
+        log "Contabo n8code Caddy catch-all already targets the edge router (or was not found)"
+      fi
+    fi
+  fi
+else
+  warn "No ${SITE_IMAGE_NAME} image; site hosting and the edge router are disabled on this host"
+fi
+
+# ---------------------------------------------------------------------------
 # Key-only app user
 # ---------------------------------------------------------------------------
 if ! id -u "$SSH_USER" >/dev/null 2>&1; then
@@ -571,6 +818,14 @@ N8CODE_IMAGE_VERSION=${IMAGE_VERSION}
 N8CODE_IMAGE_FINGERPRINT=${IMAGE_FINGERPRINT}
 N8CODE_IMAGE_SHA256=${IMAGE_SHA256}
 N8CODE_IMAGE_URL=${IMAGE_URL}
+N8CODE_SITE_IMAGE=${SITE_IMAGE_NAME}
+N8CODE_SITE_PROFILE=${SITE_PROFILE}
+N8CODE_SITE_IMAGE_VERSION=${SITE_IMAGE_VERSION}
+N8CODE_SITE_IMAGE_FINGERPRINT=${SITE_IMAGE_FINGERPRINT}
+N8CODE_SITE_IMAGE_SHA256=${SITE_IMAGE_SHA256}
+N8CODE_SITE_IMAGE_URL=${SITE_IMAGE_URL}
+N8CODE_EDGE_CONTAINER=${EDGE_CONTAINER}
+N8CODE_EDGE_MODE=${EDGE_MODE_ACTUAL}
 N8CODE_CONTROL_PLANE=${CONTROL_PLANE}
 N8CODE_ADMIN_CIDR=${ADMIN_CIDR}
 N8CODE_INSTALLER_URL=${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}
@@ -602,6 +857,13 @@ incus version
 incus storage list
 incus profile show "$PROFILE_NAME"
 incus image list "$IMAGE_NAME" --format csv -c l,f,s
+if [ "$SITE_IMAGE_AVAILABLE" = "1" ]; then
+  incus image list "$SITE_IMAGE_NAME" --format csv -c l,f,s
+  incus profile show "$SITE_PROFILE" >/dev/null 2>&1 || true
+  if incus info "$EDGE_CONTAINER" >/dev/null 2>&1; then
+    incus list "$EDGE_CONTAINER" -c n,s,4
+  fi
+fi
 getent passwd "$SSH_USER"
 getent group incus-admin
 systemctl is-active n8code-incus-fast-loop.service

@@ -230,6 +230,55 @@ run_update() {
     fi
   fi
 
+  # Optional site/edge image. A control plane that has not published it yet
+  # leaves the `site` object out of the manifest, and the host stays a
+  # workspace-only host. The installer enables the edge router only when the
+  # image is present.
+  local site_image_name="${N8CODE_SITE_IMAGE:-n8code-site}"
+  local site_version site_fp site_sha site_url site_size
+  local site_tmp="/var/lib/n8code/n8code-site-update.tar.gz"
+  local site_args=()
+  site_version="$(jq -r '.site.version // empty' <<<"$manifest")"
+  site_fp="$(jq -r '.site.fingerprint // empty' <<<"$manifest")"
+  site_sha="$(jq -r '.site.sha256 // empty' <<<"$manifest")"
+  site_url="$(jq -r '.site.url // empty' <<<"$manifest")"
+  site_size="$(jq -r '.site.sizeBytes // 0' <<<"$manifest")"
+  if [ -n "$site_version" ] && [ -n "$site_fp" ] && [ -n "$site_sha" ] && [ -n "$site_url" ]; then
+    local current_site_fp
+    current_site_fp="$(incus image list "$site_image_name" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
+    if [ "$current_site_fp" != "$site_fp" ]; then
+      stage_event site-image "Downloading site image ${site_version}"
+      if curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$site_tmp" "$site_url" \
+        && printf '%s  %s\n' "$site_sha" "$site_tmp" | sha256sum -c - >/dev/null 2>&1; then
+        if timeout 600 incus image import "$site_tmp" --alias "$site_image_name" --reuse; then
+          incus image show "$site_image_name" 2>/dev/null \
+            | sed 's/^expires_at:.*/expires_at: 2099-01-01T00:00:00Z/' \
+            | incus image edit "$site_image_name" >/dev/null 2>&1 || true
+        else
+          warn "Site image import failed; keeping the existing site runtime"
+        fi
+      else
+        warn "Site image download or checksum failed; keeping the existing site runtime"
+      fi
+      rm -f "$site_tmp"
+    else
+      stage_event site-image "Site image ${site_version} is already installed"
+    fi
+    local actual_site_fp
+    actual_site_fp="$(incus image list "$site_image_name" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
+    if [ "$actual_site_fp" = "$site_fp" ]; then
+      site_args=(
+        --site-image-name "$site_image_name"
+        --site-image-version "$site_version"
+        --site-image-fingerprint "$site_fp"
+        --site-image-sha256 "$site_sha"
+        --site-image-url "$site_url"
+      )
+    else
+      warn "Site image ${site_version} is not current on this host; keeping the installed site runtime"
+    fi
+  fi
+
   local key_file="/home/${ssh_user}/.ssh/authorized_keys"
   if [ ! -s "$key_file" ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
     local sudo_home
@@ -253,6 +302,7 @@ run_update() {
     --image-fingerprint "$fingerprint" \
     --image-sha256 "$sha" \
     --image-url "$url" \
+    "${site_args[@]}" \
     --control-plane "$control_plane" \
     || { rm -f "$installer_path"; fail_update "Host installer failed"; }
   rm -f "$installer_path"

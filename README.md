@@ -34,6 +34,8 @@ The installer:
 - installs Incus and the `fast` btrfs loop pool;
 - creates the privileged `n8code-ws` profile and the key-only `n8code` user;
 - imports the golden `n8code-workspace` image;
+- imports the optional `n8code-site` image and creates the per-host
+  `n8code-edge` container when the control plane publishes it;
 - installs fail2ban and the boot-persistence units;
 - enrolls the host with the control plane;
 - installs `/usr/local/bin/n8code`.
@@ -50,11 +52,14 @@ sudo n8code update
 ```
 
 `update` fetches the public image manifest from the control plane, downloads
-the image only when its fingerprint differs from the active alias, verifies the
-sha256, imports it, and removes the temporary tarball. It then re-fetches
-`install-host.sh`, re-applies the profile, units, SSH user and image metadata,
-and applies the workspace runtime/profile to running `ws-*` containers. Existing
-workspaces keep their rootfs; restart them to pick up image-level changes.
+the workspace image only when its fingerprint differs from the active alias,
+verifies the sha256, imports it, and removes the temporary tarball. It does the
+same for the optional `n8code-site` image, then re-fetches `install-host.sh`,
+re-applies the profile, units, SSH user, site profile/edge container and image
+metadata, and applies the workspace runtime/profile to running `ws-*`
+containers. Existing workspaces keep their rootfs; restart them to pick up
+image-level changes. A control plane that has not published the site image
+leaves site hosting disabled and does not fail the host update.
 
 The installer keeps `/etc/n8code/host.env` current (`N8CODE_IMAGE_VERSION`,
 `N8CODE_IMAGE_FINGERPRINT`, `N8CODE_IMAGE_SHA256`, `N8CODE_CONTROL_PLANE`) and
