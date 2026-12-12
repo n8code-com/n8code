@@ -152,6 +152,17 @@ run_update() {
   size="$(jq -r '.sizeBytes // 0' <<<"$manifest")"
   [ -n "$version" ] && [ -n "$fingerprint" ] && [ -n "$sha" ] && [ -n "$url" ] \
     || fail_update "The image manifest is incomplete"
+  # Older control planes omit sizeBytes when they do not keep the tarball
+  # locally. Ask the download URL for the total so the job does not sit at 0%.
+  if [ "${size:-0}" -le 0 ]; then
+    size="$(curl -fsSL -r 0-0 -D - -o /dev/null "$url" 2>/dev/null \
+      | tr -d '\r' \
+      | awk 'tolower($1)=="content-range:" { split($2, parts, "/"); print parts[2] }' \
+      | tail -1)"
+    case "$size" in
+      ''|*[!0-9]*) size=0 ;;
+    esac
+  fi
 
   local current_fp
   current_fp="$(incus image list "$image_name" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
