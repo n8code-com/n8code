@@ -17,6 +17,10 @@ PATCH_NAME="${N8CODE_SITE_PATCH:-n8code-site-patch}"
 KEEP_PATCH="${N8CODE_SITE_KEEP_PATCH:-0}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# Public engine checkout uses workspace/; the private app mirror uses
+# images/workspace/. Support both so the deployed copy can bake too.
+WORKSPACE_DIR="${REPO_DIR}/workspace"
+[ -d "$WORKSPACE_DIR/site" ] || WORKSPACE_DIR="${REPO_DIR}/images/workspace"
 RUNTIME_DIR="/tmp/n8code-site-runtime"
 
 log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
@@ -26,12 +30,12 @@ die() { printf '\n\033[1;31m[n8code]\033[0m %s\n' "$*" >&2; exit 1; }
 command -v incus >/dev/null 2>&1 || die "incus is required"
 
 for file in \
-  "${REPO_DIR}/workspace/site/server.mjs" \
-  "${REPO_DIR}/workspace/edge/router.mjs" \
-  "${REPO_DIR}/workspace/edge/Caddyfile" \
-  "${REPO_DIR}/workspace/systemd/n8code-site.service" \
-  "${REPO_DIR}/workspace/systemd/n8code-edge.service" \
-  "${REPO_DIR}/workspace/systemd/n8code-edge-caddy.service" \
+  "${WORKSPACE_DIR}/site/server.mjs" \
+  "${WORKSPACE_DIR}/edge/router.mjs" \
+  "${WORKSPACE_DIR}/edge/Caddyfile" \
+  "${WORKSPACE_DIR}/systemd/n8code-site.service" \
+  "${WORKSPACE_DIR}/systemd/n8code-edge.service" \
+  "${WORKSPACE_DIR}/systemd/n8code-edge-caddy.service" \
   "${REPO_DIR}/scripts/site-inplace.sh"; do
   [ -s "$file" ] || die "Missing ${file}"
 done
@@ -58,12 +62,12 @@ incus exec "$PATCH_NAME" -- bash -c '
 ' || die "The patch container has no network access"
 
 incus exec "$PATCH_NAME" -- install -d -m 0755 "$RUNTIME_DIR"
-incus file push "${REPO_DIR}/workspace/site/server.mjs" "${PATCH_NAME}${RUNTIME_DIR}/server.mjs"
-incus file push "${REPO_DIR}/workspace/edge/router.mjs" "${PATCH_NAME}${RUNTIME_DIR}/router.mjs"
-incus file push "${REPO_DIR}/workspace/edge/Caddyfile" "${PATCH_NAME}${RUNTIME_DIR}/Caddyfile"
-incus file push "${REPO_DIR}/workspace/systemd/n8code-site.service" "${PATCH_NAME}${RUNTIME_DIR}/n8code-site.service"
-incus file push "${REPO_DIR}/workspace/systemd/n8code-edge.service" "${PATCH_NAME}${RUNTIME_DIR}/n8code-edge.service"
-incus file push "${REPO_DIR}/workspace/systemd/n8code-edge-caddy.service" "${PATCH_NAME}${RUNTIME_DIR}/n8code-edge-caddy.service"
+incus file push "${WORKSPACE_DIR}/site/server.mjs" "${PATCH_NAME}${RUNTIME_DIR}/server.mjs"
+incus file push "${WORKSPACE_DIR}/edge/router.mjs" "${PATCH_NAME}${RUNTIME_DIR}/router.mjs"
+incus file push "${WORKSPACE_DIR}/edge/Caddyfile" "${PATCH_NAME}${RUNTIME_DIR}/Caddyfile"
+incus file push "${WORKSPACE_DIR}/systemd/n8code-site.service" "${PATCH_NAME}${RUNTIME_DIR}/n8code-site.service"
+incus file push "${WORKSPACE_DIR}/systemd/n8code-edge.service" "${PATCH_NAME}${RUNTIME_DIR}/n8code-edge.service"
+incus file push "${WORKSPACE_DIR}/systemd/n8code-edge-caddy.service" "${PATCH_NAME}${RUNTIME_DIR}/n8code-edge-caddy.service"
 incus file push "${REPO_DIR}/scripts/site-inplace.sh" "${PATCH_NAME}/tmp/site-inplace.sh"
 
 log "Installing the site runtime"
