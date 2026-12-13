@@ -56,6 +56,7 @@ SITE_IMAGE_FINGERPRINT="${N8CODE_SITE_IMAGE_FINGERPRINT:-}"
 SITE_IMAGE_SHA256="${N8CODE_SITE_IMAGE_SHA256:-}"
 SITE_IMAGE_URL="${N8CODE_SITE_IMAGE_URL:-}"
 SITE_PROFILE="${N8CODE_SITE_PROFILE:-n8code-site}"
+SITE_EDGE_PORT="${N8CODE_SITE_EDGE_PORT:-8090}"
 EDGE_CONTAINER="${N8CODE_EDGE_CONTAINER:-n8code-edge}"
 EDGE_MODE="${N8CODE_EDGE_MODE:-auto}"
 SITE_IMAGE_AVAILABLE=0
@@ -64,6 +65,45 @@ EDGE_MODE_ACTUAL="off"
 log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m[n8code]\033[0m %s\n' "$*" >&2; }
 die() { printf '\n\033[1;31m[n8code]\033[0m %s\n' "$*" >&2; exit 1; }
+
+# Create an instance from an image, but do not wait forever on the init client.
+# Some Incus builds leave `incus init` blocked after the instance already
+# exists (the unpack operation reports 100% and the container is usable). Poll
+# for the instance, then stop the lingering client so the installer can
+# configure and start it.
+create_instance_from_image() {
+  local image="$1"
+  local name="$2"
+  local profile="$3"
+  local log_file="/tmp/n8code-create-${name}.log"
+  local pid i
+  rm -f "$log_file"
+  ( incus init "$image" "$name" -p "$profile" --quiet >"$log_file" 2>&1 ) &
+  pid=$!
+  i=0
+  while [ "$i" -lt 600 ]; do
+    if incus info "$name" >/dev/null 2>&1; then
+      # The database row can exist just before the rootfs is complete.
+      sleep 1
+      break
+    fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+    i=$((i + 1))
+  done
+  if ! incus info "$name" >/dev/null 2>&1; then
+    wait "$pid" 2>/dev/null || true
+    [ -s "$log_file" ] && cat "$log_file" >&2
+    return 1
+  fi
+  for i in 1 2 3 4 5; do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  return 0
+}
 
 usage() {
   cat <<'EOF'
@@ -85,6 +125,7 @@ Options:
   --site-image-sha256 SHA Published site image sha256
   --site-image-url URL    Published site image URL
   --site-profile NAME     Site/edge profile (default: n8code-site)
+  --site-edge-port PORT   Host port for the shared-mode edge (default: 8090)
   --edge-mode MODE        auto, direct, shared or off (default: auto)
   --edge-container NAME   Edge container name (default: n8code-edge)
   --control-plane URL     Control plane URL (default: https://api.sg.n8code.com)
@@ -123,6 +164,7 @@ while [ $# -gt 0 ]; do
     --site-image-sha256) SITE_IMAGE_SHA256="$2"; shift 2 ;;
     --site-image-url) SITE_IMAGE_URL="$2"; shift 2 ;;
     --site-profile) SITE_PROFILE="$2"; shift 2 ;;
+    --site-edge-port) SITE_EDGE_PORT="$2"; shift 2 ;;
     --edge-mode) EDGE_MODE="$2"; shift 2 ;;
     --edge-container) EDGE_CONTAINER="$2"; shift 2 ;;
     --control-plane) CONTROL_PLANE="$2"; shift 2 ;;
@@ -597,7 +639,8 @@ if incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAM
 
     if [ "$EDGE_EXISTED" = "0" ]; then
       log "Creating ${EDGE_CONTAINER} from ${SITE_IMAGE_NAME} (${EDGE_MODE} mode)"
-      incus init "$SITE_IMAGE_NAME" "$EDGE_CONTAINER" -p "$SITE_PROFILE" --quiet
+      create_instance_from_image "$SITE_IMAGE_NAME" "$EDGE_CONTAINER" "$SITE_PROFILE" \
+        || die "Could not create ${EDGE_CONTAINER}"
       incus config set "$EDGE_CONTAINER" boot.autostart=true
       incus config set "$EDGE_CONTAINER" user.n8code.role=edge
       incus config set "$EDGE_CONTAINER" user.n8code.site_image_fingerprint "$SITE_IMAGE_FINGERPRINT"
@@ -659,15 +702,22 @@ if incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAM
     fi
 
     # Contabo Europe: Caddy runs in the apiraven Docker network and reaches the
-    # host through its Docker gateway (the preview proxy already uses the same
-    # address). Publish the edge router there.
-    DOCKER_GATEWAY="$(ip -4 addr show docker0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -1 || true)"
-    if [ -n "$EDGE_IP" ] && [ -n "${DOCKER_GATEWAY:-}" ]; then
+    # host through that network's gateway. Docker's default bridge (docker0)
+    # already uses 8080 for the apiraven gateway, so the edge gets its own port
+    # and the Caddy catch-all points there.
+    CADDY_GATEWAY=""
+    if command -v docker >/dev/null 2>&1 && docker inspect apiraven-caddy >/dev/null 2>&1; then
+      CADDY_GATEWAY="$(docker inspect apiraven-caddy --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' 2>/dev/null | head -1)"
+    fi
+    if [ -z "$CADDY_GATEWAY" ]; then
+      CADDY_GATEWAY="$(ip -4 addr show docker0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -1 || true)"
+    fi
+    if [ -n "$EDGE_IP" ] && [ -n "${CADDY_GATEWAY:-}" ]; then
       if incus config device get "$EDGE_CONTAINER" sites-proxy listen >/dev/null 2>&1; then
-        incus config device set "$EDGE_CONTAINER" sites-proxy listen=tcp:${DOCKER_GATEWAY}:8080 connect=tcp:127.0.0.1:8080 \
+        incus config device set "$EDGE_CONTAINER" sites-proxy listen=tcp:${CADDY_GATEWAY}:${SITE_EDGE_PORT} connect=tcp:127.0.0.1:8080 \
           || warn "Could not update the Docker-gateway site proxy"
       else
-        incus config device add "$EDGE_CONTAINER" sites-proxy proxy listen=tcp:${DOCKER_GATEWAY}:8080 connect=tcp:127.0.0.1:8080 \
+        incus config device add "$EDGE_CONTAINER" sites-proxy proxy listen=tcp:${CADDY_GATEWAY}:${SITE_EDGE_PORT} connect=tcp:127.0.0.1:8080 \
           || warn "Could not add the Docker-gateway site proxy"
       fi
     fi
@@ -681,10 +731,13 @@ if incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAM
       CADDYFILE=/opt/apiraven/Caddyfile
       CADDY_BACKUP="${CADDYFILE}.bak-sites-$(date +%Y%m%d-%H%M%S)"
       cp -a "$CADDYFILE" "$CADDY_BACKUP"
-      if python3 - "$CADDYFILE" <<'PY'
+      SITE_EDGE_TARGET="${CADDY_GATEWAY}:${SITE_EDGE_PORT}"
+      if python3 - "$CADDYFILE" "$SITE_EDGE_TARGET" <<'PY'
+import re
 import sys
 
 path = sys.argv[1]
+target = sys.argv[2]
 text = open(path, encoding="utf-8").read()
 marker = "# n8code preview on-demand"
 start = text.find(marker)
@@ -697,10 +750,15 @@ block_end = text.find("\n}", block_start)
 if block_end < 0:
     sys.exit(1)
 block = text[block_start : block_end + 2]
-if "172.19.0.1:8080" in block:
+if f"reverse_proxy {target}" in block:
     sys.exit(0)
-new = block.replace("reverse_proxy 172.19.0.1:8788", "reverse_proxy 172.19.0.1:8080")
-if new == block:
+new, count = re.subn(
+    r"(?m)^(\s*)reverse_proxy\s+\S+",
+    lambda match: f"{match.group(1)}reverse_proxy {target}",
+    block,
+    count=1,
+)
+if count == 0:
     sys.exit(1)
 open(path, "w", encoding="utf-8", newline="\n").write(
     text[:block_start] + new + text[block_end + 2 :]
@@ -826,6 +884,7 @@ N8CODE_SITE_IMAGE_SHA256=${SITE_IMAGE_SHA256}
 N8CODE_SITE_IMAGE_URL=${SITE_IMAGE_URL}
 N8CODE_EDGE_CONTAINER=${EDGE_CONTAINER}
 N8CODE_EDGE_MODE=${EDGE_MODE_ACTUAL}
+N8CODE_SITE_EDGE_PORT=${SITE_EDGE_PORT}
 N8CODE_CONTROL_PLANE=${CONTROL_PLANE}
 N8CODE_ADMIN_CIDR=${ADMIN_CIDR}
 N8CODE_INSTALLER_URL=${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}

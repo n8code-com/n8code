@@ -263,6 +263,7 @@ run_update() {
   # image is present.
   local site_image_name="${N8CODE_SITE_IMAGE:-n8code-site}"
   local site_version site_fp site_sha site_url site_size
+  local site_edge_port="${N8CODE_SITE_EDGE_PORT:-8090}"
   local site_tmp="/var/lib/n8code/n8code-site-update.tar.gz"
   local site_args=()
   site_version="$(jq -r '.site.version // empty' <<<"$manifest")"
@@ -307,6 +308,7 @@ run_update() {
         --site-image-fingerprint "$site_fp"
         --site-image-sha256 "$site_sha"
         --site-image-url "$site_url"
+        --site-edge-port "$site_edge_port"
       )
     else
       warn "Site image ${site_version} is not current on this host; keeping the installed site runtime"
