@@ -394,6 +394,16 @@ if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce 2>/dev/null)" = "Enf
   fi
 fi
 
+# Fedora and the RPM packages use an indirect unit triggered by incus.socket, so
+# installing the package does not start the daemon. Enable it explicitly and wait
+# for the API before the first incus command.
+systemctl enable --now incus.socket >/dev/null 2>&1   || systemctl enable --now incus.service >/dev/null 2>&1   || systemctl enable --now snap.incus.incusd.daemon >/dev/null 2>&1   || true
+for _ in $(seq 1 60); do
+  incus version >/dev/null 2>&1 && break
+  sleep 1
+done
+incus version >/dev/null 2>&1   || die "The incus daemon is not running. Check: systemctl status incus.socket incus.service"
+
 incus --version
 log "Incus installed: $(incus version | head -1)"
 
@@ -981,7 +991,7 @@ fi
 # ---------------------------------------------------------------------------
 # fail2ban: 3 failed SSH passwords per IP per 24h, ban for 24h
 # ---------------------------------------------------------------------------
-if [ "$ENABLE_FAIL2BAN" = "1" ]; then
+if [ "$ENABLE_FAIL2BAN" = "1" ] && command -v fail2ban-client >/dev/null 2>&1; then
   CLIENT_IP="${SSH_CLIENT:-}"
   CLIENT_IP="${CLIENT_IP%% *}"
   if [ -z "$CLIENT_IP" ]; then
