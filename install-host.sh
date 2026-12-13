@@ -47,6 +47,10 @@ IMAGE_VERSION="${N8CODE_IMAGE_VERSION:-}"
 IMAGE_FINGERPRINT="${N8CODE_IMAGE_FINGERPRINT:-}"
 IMAGE_SHA256="${N8CODE_IMAGE_SHA256:-}"
 IMAGE_URL="${N8CODE_IMAGE_URL:-}"
+# Host runtime without any golden image. The control plane can install the
+# workspace image later with `n8code update`, so a VPS can be prepared before a
+# verified image exists.
+NO_IMAGE="${N8CODE_NO_IMAGE:-0}"
 CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.sg.n8code.com}"
 SITE_IMAGE_NAME="${N8CODE_SITE_IMAGE:-n8code-site}"
 SITE_IMAGE_FILE="${N8CODE_SITE_IMAGE_FILE:-}"
@@ -117,6 +121,7 @@ Options:
   --image-fingerprint FP   Published image fingerprint (written to host.env)
   --image-sha256 SHA      Published image tarball sha256
   --image-url URL         Published image URL for future updates
+  --no-image              Install the host runtime without a golden image
   --site-image-file PATH  Optional n8code-site image tarball
   --site-image-remote REM Incus remote image for n8code-site
   --site-image-name NAME  Site/edge image alias (default: n8code-site)
@@ -156,6 +161,7 @@ while [ $# -gt 0 ]; do
     --image-fingerprint) IMAGE_FINGERPRINT="$2"; shift 2 ;;
     --image-sha256) IMAGE_SHA256="$2"; shift 2 ;;
     --image-url) IMAGE_URL="$2"; shift 2 ;;
+    --no-image) NO_IMAGE=1; shift ;;
     --site-image-file) SITE_IMAGE_FILE="$2"; shift 2 ;;
     --site-image-remote) SITE_IMAGE_REMOTE="$2"; shift 2 ;;
     --site-image-name) SITE_IMAGE_NAME="$2"; shift 2 ;;
@@ -229,7 +235,11 @@ if [ "$ASSUME_YES" != "1" ]; then
   if [ "$UPDATE" = "1" ]; then
     warn "This will re-apply the ${PROFILE_NAME} profile, units and ${SSH_USER} user on this host."
   else
-    warn "This will install Incus, create ${POOL_PATH} (${POOL_SIZE}), import ${IMAGE_NAME}, and modify SSH/fail2ban."
+    if [ "$NO_IMAGE" = "1" ]; then
+      warn "This will install Incus, create ${POOL_PATH} (${POOL_SIZE}), and modify SSH/fail2ban."
+    else
+      warn "This will install Incus, create ${POOL_PATH} (${POOL_SIZE}), import ${IMAGE_NAME}, and modify SSH/fail2ban."
+    fi
   fi
   read -r -p "Continue? [y/N] " answer
   case "$answer" in y|Y|yes|YES) ;; *) die "Aborted." ;; esac
@@ -489,8 +499,10 @@ fi
 # Golden image
 # ---------------------------------------------------------------------------
 CURRENT_FP=""
+IMAGE_PRESENT=0
 if incus image alias list --format csv | cut -d, -f1 | grep -qx "$IMAGE_NAME"; then
   CURRENT_FP="$(incus image alias list --format csv | awk -F, -v n="$IMAGE_NAME" '$1==n{print $2; exit}')"
+  IMAGE_PRESENT=1
   log "Image alias ${IMAGE_NAME} already exists (${CURRENT_FP:0:12})"
 elif incus image alias list --format csv | cut -d, -f1 | grep -Eq -- '-workspace$'; then
   # Rename compatibility: reuse a fingerprint imported under a pre-rename
@@ -500,20 +512,26 @@ elif incus image alias list --format csv | cut -d, -f1 | grep -Eq -- '-workspace
   log "Creating ${IMAGE_NAME} alias for existing image ${OLD_FINGERPRINT}"
   incus image alias create "$IMAGE_NAME" "$OLD_FINGERPRINT"
   CURRENT_FP="$OLD_FINGERPRINT"
+  IMAGE_PRESENT=1
 elif [ -n "$IMAGE_REMOTE" ]; then
   log "Copying image from ${IMAGE_REMOTE}"
   incus image copy "$IMAGE_REMOTE" local: --alias "$IMAGE_NAME"
+  IMAGE_PRESENT=1
 elif [ -f "$IMAGE_FILE" ]; then
   log "Importing image ${IMAGE_FILE}"
   timeout 900 incus image import "$IMAGE_FILE" --alias "$IMAGE_NAME"
+  IMAGE_PRESENT=1
+elif [ "$NO_IMAGE" = "1" ]; then
+  log "No golden image requested: installing the host runtime only."
+  log "Publish an image and run 'n8code update' when it is verified."
 else
-  die "No image: provide --image-file (${IMAGE_FILE}) or --image-remote."
+  die "No image: provide --image-file (${IMAGE_FILE}) or --image-remote, or --no-image."
 fi
 
 # `n8code update` passes a new tarball explicitly. Compare its sha256 with the
 # active alias and import only when it changed. Without an explicit file, host
 # updates never touch the image, so an old local tarball cannot downgrade it.
-if [ -n "$CURRENT_FP" ] && [ "$IMAGE_FILE_EXPLICIT" = "1" ] && [ -f "$IMAGE_FILE" ]; then
+if [ "$IMAGE_PRESENT" = "1" ] && [ -n "$CURRENT_FP" ] && [ "$IMAGE_FILE_EXPLICIT" = "1" ] && [ -f "$IMAGE_FILE" ]; then
   FILE_SHA="$(sha256sum "$IMAGE_FILE" | awk '{print $1}')"
   if [ "$FILE_SHA" != "$CURRENT_FP" ]; then
     log "Updating image ${IMAGE_NAME}: ${CURRENT_FP:0:12} -> ${FILE_SHA:0:12}"
@@ -522,11 +540,13 @@ if [ -n "$CURRENT_FP" ] && [ "$IMAGE_FILE_EXPLICIT" = "1" ] && [ -f "$IMAGE_FILE
     log "Image ${IMAGE_NAME} already at ${FILE_SHA:0:12}; skipping import"
   fi
 fi
-incus image list "$IMAGE_NAME" --format csv -c l,f,s
+if [ "$IMAGE_PRESENT" = "1" ]; then
+  incus image list "$IMAGE_NAME" --format csv -c l,f,s
+fi
 
 # The source image carries an expiry date. A golden image must not disappear
 # a few weeks after import.
-if incus image show "$IMAGE_NAME" | grep -q '^expires_at: [0-9]'; then
+if [ "$IMAGE_PRESENT" = "1" ] && incus image show "$IMAGE_NAME" | grep -q '^expires_at: [0-9]'; then
   log "Extending image expiry"
   incus image show "$IMAGE_NAME" \
     | sed 's/^expires_at:.*/expires_at: 2099-01-01T00:00:00Z/' \
@@ -866,6 +886,7 @@ IMAGE_FP_FULL="$(incus image list "$IMAGE_NAME" --format json 2>/dev/null | jq -
 [ -n "$IMAGE_URL" ] || IMAGE_URL="${CONTROL_PLANE%/}/api/fleet/image/n8code.tar.gz"
 cat > /etc/n8code/host.env <<EOF
 N8CODE_IMAGE=${IMAGE_NAME}
+N8CODE_IMAGE_PRESENT=${IMAGE_PRESENT}
 N8CODE_PROFILE=${PROFILE_NAME}
 N8CODE_POOL=${POOL_NAME}
 N8CODE_POOL_PATH=${POOL_PATH}

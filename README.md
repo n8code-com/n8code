@@ -31,9 +31,13 @@ curl -fsSL https://get.n8code.com | sudo bash -s -- --enroll n8_...
 
 The installer:
 
-- installs Incus and the `fast` btrfs loop pool;
+- installs Incus and the `fast` btrfs loop pool (a sparse file: it grows with
+  real usage and only caps at 80% of the disk, or disk minus 10 GB, whichever
+  is smaller; nothing is reserved up front);
 - creates the privileged `n8code-ws` profile and the key-only `n8code` user;
-- imports the golden `n8code-workspace` image;
+- imports the golden `n8code` image when one is published (pass `--no-image`,
+  or publish no image, to install the runtime only and add the image later
+  with `n8code update`);
 - imports the optional `n8code-site` image and creates the per-host
   `n8code-edge` container when the control plane publishes it;
 - installs fail2ban and the boot-persistence units;
@@ -42,6 +46,26 @@ The installer:
 
 It does not install Docker on the host and does not delete existing
 containers or Docker workloads.
+
+## Remove n8code from a host
+
+```bash
+sudo n8code uninstall            # asks first, keeps incus and fail2ban
+sudo n8code uninstall --force --yes   # non-interactive, deletes containers
+sudo n8code uninstall --purge-packages # also apt-removes incus
+```
+
+`uninstall` deletes the n8code containers, the `n8code`/`n8code-site` images,
+the `n8code-ws`/`n8code-site`/legacy `cloud9-ws` profiles, the storage pool and
+its loop file, the units, `/etc/n8code`, `/var/lib/n8code`,
+`/usr/local/bin/n8code`, the sudoers rule and the key-only host user. It prints
+the plan first and refuses to delete containers without `--force`. `fail2ban`
+and any package that predates n8code are left alone; `incus` is only removed
+with `--purge-packages`.
+
+The control plane Remove server dialog runs the same command with
+`--detached`: the host-user removal is scheduled 45 seconds later so the SSH
+session that invoked it can finish.
 
 ## Update a host
 
@@ -84,8 +108,8 @@ sudo n8code status
 | --- | --- |
 | `/etc/n8code/host.env` | Host facts and update source |
 | `/etc/n8code/agent.env` | Written inside each workspace at creation |
-| `/usr/local/bin/n8code` | Host CLI (`install`, `update`, `enable-updates`, `status`) |
-| `/etc/sudoers.d/n8code-update` | Passwordless `n8code update` for the key-only host user |
+| `/usr/local/bin/n8code` | Host CLI (`install`, `update`, `uninstall`, `enable-updates`, `status`) |
+| `/etc/sudoers.d/n8code-update` | Passwordless `n8code update` and `n8code uninstall` for the key-only host user |
 | `/usr/local/bin/n8code-session` | Lean desktop session launcher |
 | `/usr/local/bin/n8code-workspace-profile` | In-place workspace profile applier |
 | `/etc/systemd/system/n8code-*.service` | Workspace and host units |
@@ -99,8 +123,9 @@ The workspace image is built from `workspace/` and `infra/`. See
 - The host SSH user is key-only, has no password and is only in
   `incus-admin`.
 - `/etc/sudoers.d/n8code-update` allows that user to run only
-  `/usr/local/bin/n8code update` as root. This is intentional: the customer
-  Update button in the control plane runs it, and the user is already
+  `/usr/local/bin/n8code update` and `n8code uninstall --force --yes --detached`
+  as root. This is intentional: the customer Update button in the control plane
+  runs the former and Remove server runs the latter, and the user is already
   `incus-admin`. The rule grants no other sudo commands.
 - The host root account is not used by the app.
 - Each workspace gets its own SSH key and agent token.

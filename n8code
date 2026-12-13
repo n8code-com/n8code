@@ -30,11 +30,35 @@ log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m[n8code]\033[0m %s\n' "$*" >&2; }
 die() { printf '\n\033[1;31m[n8code]\033[0m %s\n' "$*" >&2; exit 1; }
 
+# Report install progress to the control plane so the app's Add server dialog
+# renders the same download bar as the host update. The enrollment token is the
+# credential; a failed ping never stops the install.
+report() {
+  local stage="$1" message="${2:-}" percent="${3:-0}" done="${4:-0}" total="${5:-0}"
+  local speed="${6:-0}" eta="${7:-0}"
+  [ -n "${TOKEN:-}" ] || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  local body
+  body="$(jq -cn \
+    --arg token "$TOKEN" --arg stage "$stage" --arg message "$message" \
+    --argjson percent "${percent:-0}" --argjson done "${done:-0}" \
+    --argjson total "${total:-0}" --argjson speed "${speed:-0}" \
+    --argjson eta "${eta:-0}" \
+    '{token:$token,stage:$stage,message:$message,percent:$percent,bytesDone:$done,bytesTotal:$total,speedBps:$speed,etaSeconds:$eta}')" \
+    || return 0
+  curl -sS --max-time 8 -o /dev/null -X POST \
+    "${CONTROL_PLANE%/}/api/fleet/enroll/progress" \
+    -H 'content-type: application/json' \
+    -H 'user-agent: n8code-installer' \
+    --data "$body" >/dev/null 2>&1 || true
+}
+
 usage() {
   cat <<'EOF'
 Usage:
   n8code install --enroll TOKEN   Enroll and install this server
   n8code update                   Download the current image and re-apply the host
+  n8code uninstall                Remove everything n8code installed on this host
   n8code enable-updates           Allow the key-only host user to run updates
   n8code status                   Show the installed image/profile/user
 
@@ -358,6 +382,171 @@ run_update() {
   fi
 }
 
+run_uninstall() {
+  local force=0 purge_packages=0 detached=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --force) force=1; shift ;;
+      --purge-packages) purge_packages=1; shift ;;
+      --detached) detached=1; shift ;;
+      --yes|-y) ASSUME_YES=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "Unknown option: $1 (use --help)" ;;
+    esac
+  done
+  [ "$(id -u)" -eq 0 ] || die "Run as root: sudo n8code uninstall"
+
+  local host_env
+  host_env="$(find_host_env)"
+  local image_name="n8code" legacy_image_name="n8code-workspace"
+  local profile_name="n8code-ws" pool_name="fast" pool_path="/var/lib/incus/fast.img"
+  local ssh_user="n8code" edge_container="n8code-edge"
+  local site_image="n8code-site" site_profile="n8code-site"
+  if [ ! -f "$host_env" ]; then
+    warn "No host.env found; assuming the default n8code names."
+  fi
+  if [ -f "$host_env" ]; then
+    image_name="$(grep -E '^N8CODE_IMAGE=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
+    profile_name="$(grep -E '^N8CODE_PROFILE=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
+    pool_name="$(grep -E '^N8CODE_POOL=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
+    pool_path="$(grep -E '^N8CODE_POOL_PATH=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
+    ssh_user="$(grep -E '^N8CODE_SSH_USER=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
+    edge_container="$(grep -E '^N8CODE_EDGE_CONTAINER=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
+    site_image="$(grep -E '^N8CODE_SITE_IMAGE=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
+    site_profile="$(grep -E '^N8CODE_SITE_PROFILE=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
+  fi
+  image_name="${image_name:-n8code}"
+  profile_name="${profile_name:-n8code-ws}"
+  pool_name="${pool_name:-fast}"
+  pool_path="${pool_path:-/var/lib/incus/fast.img}"
+  ssh_user="${ssh_user:-n8code}"
+  edge_container="${edge_container:-n8code-edge}"
+  site_image="${site_image:-n8code-site}"
+  site_profile="${site_profile:-n8code-site}"
+
+  command -v incus >/dev/null 2>&1 || warn "Incus is not installed; only host files are removed."
+
+  local containers=""
+  if command -v incus >/dev/null 2>&1; then
+    containers="$(incus list --all-projects --format csv -c n 2>/dev/null | cut -d, -f1 | grep -v '^$' || true)"
+  fi
+  if [ -n "$containers" ] && [ "$force" != "1" ]; then
+    warn "These containers still exist:"
+    printf '  %s\n' $containers >&2
+    die "Delete them first, or re-run with --force to delete them with n8code."
+  fi
+
+  log "This host teardown will remove:"
+  [ -f "$host_env" ] && echo "  host config      ${host_env}"
+  echo "  containers       ${containers:-none}"
+  echo "  images           ${image_name}, ${site_image}, ${legacy_image_name}"
+  echo "  profiles         ${profile_name}, ${site_profile}, cloud9-ws"
+  echo "  storage pool     ${pool_name} (${pool_path})"
+  echo "  units            n8code-incus-fast-loop.service, n8code-incus-forward.service"
+  echo "  files            /etc/n8code, /var/lib/n8code, /usr/local/bin/n8code,"
+  echo "                   /etc/sudoers.d/n8code-update, /etc/sysctl.d/99-n8code-incus.conf,"
+  echo "                   /etc/fail2ban/jail.d/n8code-sshd.local"
+  echo "  host user        ${ssh_user} (home removed only when it holds nothing but .ssh)"
+  if [ "$purge_packages" = "1" ]; then
+    echo "  packages         incus (purged)"
+  else
+    echo "  packages         incus is kept (use --purge-packages to remove it)"
+  fi
+  echo "  kept             fail2ban, docker, /home data of any other user"
+  if [ "$ASSUME_YES" != "1" ]; then
+    read -r -p "Continue? [y/N] " answer
+    case "$answer" in y|Y|yes|YES) ;; *) die "Aborted." ;; esac
+  fi
+
+  if [ -n "$containers" ] && command -v incus >/dev/null 2>&1; then
+    for name in $containers; do
+      log "Deleting container ${name}"
+      incus delete --force "$name" >/dev/null 2>&1 || warn "Could not delete ${name}"
+    done
+  fi
+
+  if command -v incus >/dev/null 2>&1; then
+    for alias in "$image_name" "$site_image" "$legacy_image_name"; do
+      if incus image alias list --format csv | cut -d, -f1 | grep -qx "$alias"; then
+        log "Deleting image ${alias}"
+        incus image delete "$alias" >/dev/null 2>&1 || warn "Could not delete image ${alias}"
+      fi
+    done
+    for profile in "$profile_name" "$site_profile" cloud9-ws; do
+      if incus profile list --format csv -c n | grep -qx "$profile"; then
+        log "Deleting profile ${profile}"
+        incus profile delete "$profile" >/dev/null 2>&1 || warn "Could not delete profile ${profile}"
+      fi
+    done
+    if incus storage list --format csv -c n | grep -qx "$pool_name"; then
+      log "Deleting storage pool ${pool_name}"
+      timeout 120 incus storage delete "$pool_name" >/dev/null 2>&1 \
+        || warn "Could not delete storage pool ${pool_name}; it may still hold volumes"
+    fi
+    # Custom volumes and snapshots left behind by a force delete.
+    incus storage volume list "$pool_name" --format csv -c n 2>/dev/null \
+      | while read -r volume; do
+          [ -n "$volume" ] && incus storage volume delete "$pool_name" "$volume" >/dev/null 2>&1 || true
+        done
+  fi
+
+  for unit in n8code-incus-forward.service n8code-incus-fast-loop.service; do
+    systemctl disable --now "$unit" >/dev/null 2>&1 || true
+    rm -f "/etc/systemd/system/${unit}"
+  done
+  systemctl daemon-reload >/dev/null 2>&1 || true
+
+  if [ -n "$pool_path" ] && [ -f "$pool_path" ]; then
+    local loopdev
+    loopdev="$(losetup -j "$pool_path" 2>/dev/null | cut -d: -f1 | head -1)"
+    [ -n "$loopdev" ] && losetup -d "$loopdev" >/dev/null 2>&1 || true
+    log "Removing ${pool_path}"
+    rm -f "$pool_path"
+  fi
+
+  rm -f /usr/local/bin/n8code /etc/sudoers.d/n8code-update \
+    /etc/sysctl.d/99-n8code-incus.conf /etc/fail2ban/jail.d/n8code-sshd.local
+  rm -rf /etc/n8code /var/lib/n8code
+  if systemctl is-active --quiet fail2ban 2>/dev/null; then
+    systemctl reload fail2ban >/dev/null 2>&1 || true
+  fi
+
+  if [ "$detached" = "1" ]; then
+    # Called by the control plane over SSH as the key-only host user. Removing
+    # that user would kill the session that is watching this run, so schedule
+    # the final step once the session is gone.
+    log "Scheduling the final host-user removal"
+    systemd-run --on-active=45 --unit=n8code-uninstall-final --collect \
+      /bin/bash -c "userdel -r ${ssh_user} 2>/dev/null || userdel ${ssh_user} 2>/dev/null || true" \
+      >/dev/null 2>&1 \
+      || warn "Could not schedule it; remove ${ssh_user} manually with: userdel -r ${ssh_user}"
+  elif id -u "$ssh_user" >/dev/null 2>&1; then
+    local home_dir
+    home_dir="$(getent passwd "$ssh_user" | cut -d: -f6)"
+    local extra=""
+    if [ -n "$home_dir" ] && [ -d "$home_dir" ]; then
+      extra="$(find "$home_dir" -mindepth 1 -maxdepth 1 ! -name '.ssh' 2>/dev/null | head -1)"
+    fi
+    if [ -z "$extra" ]; then
+      log "Removing host user ${ssh_user}"
+      userdel -r "$ssh_user" >/dev/null 2>&1 || userdel "$ssh_user" >/dev/null 2>&1 \
+        || warn "Could not remove host user ${ssh_user}"
+    else
+      warn "Host user ${ssh_user} owns files in ${home_dir}; removing the user but keeping the home"
+      userdel "$ssh_user" >/dev/null 2>&1 || warn "Could not remove host user ${ssh_user}"
+    fi
+  fi
+
+  if [ "$purge_packages" = "1" ]; then
+    log "Purging the incus package"
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get remove --purge -y incus >/dev/null 2>&1 || warn "Could not purge incus"
+  fi
+
+  log "n8code host teardown complete"
+  echo "Kept on purpose: fail2ban, docker, and any package that predates n8code."
+}
+
 run_enable_updates() {
   [ "$(id -u)" -eq 0 ] || die "Run as root: sudo n8code enable-updates"
   local user=""
@@ -379,8 +568,11 @@ run_enable_updates() {
   id -u "$user" >/dev/null 2>&1 || die "The host user ${user} does not exist."
   install -d -m 0755 /etc/sudoers.d
   cat > /etc/sudoers.d/n8code-update <<EOF
-# Managed by n8code: passwordless host updates for the key-only host user.
+# Managed by n8code: passwordless host updates and teardown for the key-only
+# host user. Both commands only run code the control plane publishes.
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code uninstall
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code uninstall --force --yes --detached
 EOF
   chmod 0440 /etc/sudoers.d/n8code-update
   if ! visudo -cf /etc/sudoers.d/n8code-update >/dev/null 2>&1; then
@@ -394,6 +586,7 @@ COMMAND="${1:-install}"
 case "$COMMAND" in
   install|enroll) [ "$#" -gt 0 ] && shift ;;
   update) shift; run_update "$@"; exit 0 ;;
+  uninstall|remove) shift; run_uninstall "$@"; exit 0 ;;
   enable-updates) shift; run_enable_updates "$@"; exit 0 ;;
   status) run_status; exit 0 ;;
   -h|--help|help) usage; exit 0 ;;
@@ -532,11 +725,16 @@ INSTALLER_URL="$(claim installerUrl)"
 INSTALLER_SHA="$(claim installerSha256)"
 LABEL="$(claim label)"
 [ -n "$SERVER_NAME" ] && LABEL="$SERVER_NAME"
-[ -n "$NODE_ID" ] && [ -n "$PUBLIC_KEY" ] && [ -n "$IMAGE_URL" ] && [ -n "$INSTALLER_URL" ] \
+[ -n "$NODE_ID" ] && [ -n "$PUBLIC_KEY" ] && [ -n "$INSTALLER_URL" ] \
   || die "The control plane returned an incomplete enrollment response."
 
 log "Enrolled as ${LABEL} (${NODE_ID})"
-log "Workspace image ${IMAGE_VERSION:-unknown}"
+if [ -n "$IMAGE_URL" ]; then
+  log "Workspace image ${IMAGE_VERSION:-unknown}"
+else
+  log "No workspace image is published yet; this host gets the runtime only."
+fi
+report claim "Enrolled ${LABEL}" 5
 
 verify_sha() {
   local expected="$1"
@@ -559,29 +757,87 @@ download() {
   verify_sha "$sha" "$file"
 }
 
+# The workspace image is the only multi-gigabyte download, so it reports byte
+# progress while it runs.
+download_image() {
+  local url="$1" file="$2" sha="$3"
+  local total="$4" base_percent="${5:-30}" span_percent="${6:-45}"
+  if [ -n "$sha" ] && [ -f "$file" ] && verify_sha "$sha" "$file" >/dev/null 2>&1; then
+    log "Reusing verified ${file}"
+    report download "Image already downloaded" $((base_percent + span_percent)) 0 "$total" 0 0
+    return 0
+  fi
+  rm -f "$file"
+  log "Downloading the golden workspace image"
+  curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$file" "$url" &
+  local pid=$! last_done=0 last_time now elapsed delta speed percent eta done
+  last_time="$(date +%s)"
+  while kill -0 "$pid" 2>/dev/null; do
+    done="$(stat -c%s "$file" 2>/dev/null || echo 0)"
+    now="$(date +%s)"
+    elapsed=$((now - last_time))
+    [ "$elapsed" -lt 1 ] && elapsed=1
+    delta=$((done - last_done))
+    [ "$delta" -lt 0 ] && delta=0
+    speed=$((delta / elapsed))
+    [ "$speed" -lt 1 ] && speed=1
+    if [ "${total:-0}" -gt 0 ]; then
+      percent=$((base_percent + (done * span_percent / total)))
+      [ "$percent" -gt $((base_percent + span_percent)) ] && percent=$((base_percent + span_percent))
+      eta=$(((total - done) / speed))
+    else
+      percent="$base_percent"
+      eta=0
+    fi
+    report download "Downloading the workspace image" "$percent" "$done" "${total:-0}" "$speed" "$eta"
+    last_done=$done
+    last_time=$now
+    sleep 1
+  done
+  if ! wait "$pid"; then
+    rm -f "$file"
+    die "Image download failed"
+  fi
+  verify_sha "$sha" "$file"
+  report download "Workspace image downloaded" $((base_percent + span_percent)) "${total:-0}" "${total:-0}" 0 0
+}
+
 install -d -m 0755 "$WORK_DIR"
+report runtime "Downloading the host installer" 10
 download "$INSTALLER_URL" "$INSTALLER_PATH" "$INSTALLER_SHA"
 chmod 0755 "$INSTALLER_PATH"
 
 printf '%s\n' "$PUBLIC_KEY" >"$KEY_PATH"
 chmod 0600 "$KEY_PATH"
 
-log "Downloading the golden workspace image (about 4 GB)"
-download "$IMAGE_URL" "$IMAGE_PATH" "$IMAGE_SHA"
-
-log "Provisioning Incus, the workspace profile and the golden image"
-INSTALL_ARGS=(--image-file "$IMAGE_PATH" --ssh-pubkey-file "$KEY_PATH" --ssh-user n8code --yes
+INSTALL_ARGS=(--ssh-pubkey-file "$KEY_PATH" --ssh-user n8code --yes
   --image-version "$IMAGE_VERSION" --image-sha256 "$IMAGE_SHA" --image-url "$IMAGE_URL"
   --control-plane "$CONTROL_PLANE")
+if [ -n "$IMAGE_URL" ]; then
+  IMAGE_BYTES=0
+  IMAGE_BYTES="$(curl -fsSL -r 0-0 -D - -o /dev/null "$IMAGE_URL" 2>/dev/null \
+    | tr -d '\r' | awk 'tolower($1)=="content-range:" { split($2, p, "/"); print p[2] }' | tail -1)"
+  case "$IMAGE_BYTES" in ''|*[!0-9]*) IMAGE_BYTES=0 ;; esac
+  download_image "$IMAGE_URL" "$IMAGE_PATH" "$IMAGE_SHA" "$IMAGE_BYTES" 30 45
+  INSTALL_ARGS=(--image-file "$IMAGE_PATH" "${INSTALL_ARGS[@]}")
+else
+  log "Skipping the workspace image: nothing is published yet"
+  INSTALL_ARGS=(--no-image "${INSTALL_ARGS[@]}")
+fi
+
+log "Provisioning Incus, the workspace profile and the host runtime"
+report host "Installing Incus, the pool and the workspace profile" 78
 if [ -n "$ADMIN_CIDR" ]; then
   INSTALL_ARGS+=(--admin-cidr "$ADMIN_CIDR")
 fi
 bash "$INSTALLER_PATH" "${INSTALL_ARGS[@]}"
+report verify "Verifying the host" 94
 
 INCUS_VERSION="$(incus version 2>/dev/null | head -1 | awk '{print $NF}' || true)"
 IMAGE_FINGERPRINT="$(incus image list n8code --format csv -c f 2>/dev/null | head -1 | cut -d, -f1 || true)"
 
 log "Reporting the server to the fleet"
+report verify "Reporting the server" 97
 COMPLETE_PAYLOAD="$(jq -n \
   --arg token "$TOKEN" \
   --arg host "$HOST_IP" \
@@ -604,6 +860,7 @@ if [ ! -x /usr/local/bin/n8code ]; then
 fi
 
 rm -f "$INSTALLER_PATH" "$KEY_PATH" "$IMAGE_PATH" /tmp/n8code-enroll.json /tmp/n8code-complete.json
+report done "Server ready" 100
 
 cat <<EOF
 
