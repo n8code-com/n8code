@@ -93,11 +93,15 @@ the control plane:
 
 | URL | Object |
 |---|---|
-| `/` | `n8code` |
-| `/n8code` | `n8code` |
-| `/install-host.sh` | `install-host.sh` |
-| `/manifest.json` | `manifest.json` (published image version, fingerprint, sha256, URL) |
-| `/downloads/*` | images and desktop release files |
+| `/` | `n8code` (CloudFront `DefaultRootObject`) |
+| `/n8code` | `s3://n8code-get/n8code` |
+| `/install-host.sh` | `s3://n8code-get/install-host.sh` |
+| `/manifest.json` | `s3://n8code-get/manifest.json` (published image version, fingerprint, sha256, URL) |
+| `/downloads/*` | image tarballs and desktop release files |
+
+There is no CloudFront function and no API origin. The bucket allows public
+reads on the three installer objects and on `downloads/*`; everything else is
+private.
 
 Every push to `main` runs `.github/workflows/publish.yml`, which uploads the
 three text files to the bucket and invalidates CloudFront. Secrets needed:

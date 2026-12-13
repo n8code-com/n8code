@@ -49,9 +49,9 @@ jobs:
         run: |
           set -euo pipefail
           : "${BUCKET:?GET_S3_BUCKET secret is missing}"
-          aws s3 cp n8code        "s3://${BUCKET}/n8code"        --content-type text/x-shellscript --cache-control "no-cache"
-          aws s3 cp install-host.sh "s3://${BUCKET}/install-host.sh" --content-type text/x-shellscript --cache-control "no-cache"
-          aws s3 cp manifest.json "s3://${BUCKET}/manifest.json" --content-type application/json   --cache-control "no-cache"
+          aws s3 cp n8code         "s3://${BUCKET}/n8code"         --content-type "text/x-shellscript; charset=utf-8" --cache-control "no-cache"
+          aws s3 cp install-host.sh "s3://${BUCKET}/install-host.sh" --content-type "text/x-shellscript; charset=utf-8" --cache-control "no-cache"
+          aws s3 cp manifest.json  "s3://${BUCKET}/manifest.json"  --content-type "application/json; charset=utf-8"   --cache-control "no-cache"
 
       - name: Invalidate CloudFront
         env:
@@ -62,6 +62,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "${DISTRIBUTION:-}" ]; then
+            # CloudFront rejects "/" as an invalidation path; the root object is
+            # served through /n8code, which is invalidated here.
             aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" \
-              --paths "/n8code" "/install-host.sh" "/manifest.json" "/" >/dev/null
+              --paths "/n8code" "/install-host.sh" "/manifest.json" >/dev/null
           fi
