@@ -427,15 +427,16 @@ if incus storage list --format csv -c n | grep -qx "$POOL_NAME"; then
   log "Storage pool ${POOL_NAME} already exists"
 else
   # Wait for the daemon to finish `admin init` before adding a second pool: a
-  # fresh host can still be creating its default pool, and a create that races
-  # it fails with a transient error.
-  for _ in $(seq 1 30); do
-    incus storage list --format csv -c n >/dev/null 2>&1 && break
+  # fresh host is still creating its default profile and pool, and a create that
+  # races the init fails with a transient error. `storage show default` only
+  # succeeds once that transaction is committed.
+  for _ in $(seq 1 90); do
+    incus storage show default >/dev/null 2>&1 && break
     sleep 1
   done
   log "Creating ${POOL_DRIVER} pool ${POOL_NAME}"
   create_error=""
-  for attempt in 1 2 3; do
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
     # The Incus storage-create CLI can stay attached after the pool is created;
     # tolerate a timeout and verify the result afterwards.
     if [ "$POOL_DRIVER" = "lvm" ]; then
