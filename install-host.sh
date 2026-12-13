@@ -1027,7 +1027,9 @@ chmod 0644 /etc/n8code/host.env
 # Keep the CLI and the passwordless update rule in sync. The rule lets the
 # control-plane Update button run `sudo -n /usr/local/bin/n8code update` as the
 # key-only host user; the CLI is served from the same public control plane.
-N8CODE_CLI_URL="${CONTROL_PLANE%/}/api/fleet/installer.sh"
+# The CLI comes from the public engine mirror, not the control plane, so a push
+# to n8code-com/n8code updates every host on its next `n8code update`.
+N8CODE_CLI_URL="${N8CODE_CLI_URL:-https://get.n8code.com/n8code}"
 if curl -fsSL --retry 3 --connect-timeout 20 "$N8CODE_CLI_URL" -o /usr/local/bin/n8code.new 2>/dev/null; then
   install -m 0755 /usr/local/bin/n8code.new /usr/local/bin/n8code
   rm -f /usr/local/bin/n8code.new
