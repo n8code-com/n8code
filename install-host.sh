@@ -661,7 +661,7 @@ if incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAM
     # Contabo Europe: Caddy runs in the apiraven Docker network and reaches the
     # host through its Docker gateway (the preview proxy already uses the same
     # address). Publish the edge router there.
-    DOCKER_GATEWAY="$(ip -4 addr show docker0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -1)"
+    DOCKER_GATEWAY="$(ip -4 addr show docker0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -1 || true)"
     if [ -n "$EDGE_IP" ] && [ -n "${DOCKER_GATEWAY:-}" ]; then
       if incus config device get "$EDGE_CONTAINER" sites-proxy listen >/dev/null 2>&1; then
         incus config device set "$EDGE_CONTAINER" sites-proxy listen=tcp:${DOCKER_GATEWAY}:8080 connect=tcp:127.0.0.1:8080 \
