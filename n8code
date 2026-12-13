@@ -124,6 +124,11 @@ run_update() {
         '{event:"progress",stage:$stage,percent:$percent,bytesDone:$done,bytesTotal:$total,speedBps:$speed,etaSeconds:$eta}')"
     fi
   }
+  image_alias_for_fingerprint() {
+    incus image list --format json 2>/dev/null \
+      | jq -r --arg fp "$1" '.[] | select(.fingerprint == $fp) | .aliases[]?.name' 2>/dev/null \
+      | head -1
+  }
   stage_event() {
     local stage="$1"
     local message="${2:-}"
@@ -164,8 +169,19 @@ run_update() {
     esac
   fi
 
-  local current_fp
+  local current_fp existing_alias
   current_fp="$(incus image list "$image_name" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
+  # A host enrolled before the rename can still point at the legacy alias.
+  # When the published fingerprint already exists under another alias, adopt
+  # that alias instead of importing a duplicate image (Incus rejects a
+  # fingerprint that is already present, regardless of the alias name).
+  if [ "$current_fp" != "$fingerprint" ]; then
+    existing_alias="$(image_alias_for_fingerprint "$fingerprint")"
+    if [ -n "$existing_alias" ]; then
+      image_name="$existing_alias"
+      current_fp="$fingerprint"
+    fi
+  fi
   local image_changed=0
   if [ "$current_fp" = "$fingerprint" ]; then
     stage_event image "Image ${version} is already installed"
@@ -255,8 +271,15 @@ run_update() {
   site_url="$(jq -r '.site.url // empty' <<<"$manifest")"
   site_size="$(jq -r '.site.sizeBytes // 0' <<<"$manifest")"
   if [ -n "$site_version" ] && [ -n "$site_fp" ] && [ -n "$site_sha" ] && [ -n "$site_url" ]; then
-    local current_site_fp
+    local current_site_fp existing_site_alias
     current_site_fp="$(incus image list "$site_image_name" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
+    if [ "$current_site_fp" != "$site_fp" ]; then
+      existing_site_alias="$(image_alias_for_fingerprint "$site_fp")"
+      if [ -n "$existing_site_alias" ]; then
+        site_image_name="$existing_site_alias"
+        current_site_fp="$site_fp"
+      fi
+    fi
     if [ "$current_site_fp" != "$site_fp" ]; then
       stage_event site-image "Downloading site image ${site_version}"
       if curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$site_tmp" "$site_url" \
