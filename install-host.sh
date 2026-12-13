@@ -204,11 +204,55 @@ fi
 
 [ "$(id -u)" -eq 0 ] || die "Run as root (sudo)."
 . /etc/os-release
+
+# ---------------------------------------------------------------------------
+# Distribution support
+# ---------------------------------------------------------------------------
+# Three package families are supported. The storage pool picks btrfs where the
+# kernel has it and LVM-thin where it does not (the RHEL family dropped btrfs).
+DISTRO_FAMILY=""
 case "${ID:-}" in
-  ubuntu) ;;
-  *) die "This installer targets Ubuntu; found ${ID:-unknown}." ;;
+  ubuntu|debian|linuxmint|pop) DISTRO_FAMILY=debian ;;
+  fedora|rhel|centos|almalinux|rocky|ol) DISTRO_FAMILY=rhel ;;
+  arch|manjaro) DISTRO_FAMILY=arch ;;
+  *)
+    case " ${ID_LIKE:-} " in
+      *" ubuntu "*|*" debian "*) DISTRO_FAMILY=debian ;;
+      *" fedora "*|*" rhel "*) DISTRO_FAMILY=rhel ;;
+      *" arch "*) DISTRO_FAMILY=arch ;;
+      *) die "Unsupported distribution '${ID:-unknown}'. Supported: Ubuntu, Debian, Fedora, CentOS Stream/Alma/Rocky, Arch." ;;
+    esac
+    ;;
 esac
-log "Installing N8code Incus host on ${PRETTY_NAME:-Ubuntu} ($(uname -r))"
+case "$DISTRO_FAMILY" in
+  rhel) POOL_DRIVER="lvm" ;;
+  *) POOL_DRIVER="btrfs" ;;
+esac
+log "Installing N8code Incus host on ${PRETTY_NAME:-Linux} ($(uname -r)): ${DISTRO_FAMILY} packages, ${POOL_DRIVER} pool"
+
+pkg_update() {
+  case "$DISTRO_FAMILY" in
+    debian) apt-get update ;;
+    rhel) if command -v dnf >/dev/null 2>&1; then dnf -y makecache; else yum -y makecache; fi ;;
+    arch) pacman -Sy --noconfirm ;;
+  esac
+}
+
+pkg_install() {
+  case "$DISTRO_FAMILY" in
+    debian) DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@" ;;
+    rhel) if command -v dnf >/dev/null 2>&1; then dnf install -y "$@"; else yum install -y "$@"; fi ;;
+    arch) pacman -S --noconfirm --needed "$@" ;;
+  esac
+}
+
+pkg_exists() {
+  case "$DISTRO_FAMILY" in
+    debian) dpkg -s "$1" >/dev/null 2>&1 ;;
+    rhel) rpm -q "$1" >/dev/null 2>&1 ;;
+    arch) pacman -Q "$1" >/dev/null 2>&1 ;;
+  esac
+}
 
 if [ -n "$SSH_PUBKEY_FILE" ]; then
   [ -r "$SSH_PUBKEY_FILE" ] || die "Cannot read $SSH_PUBKEY_FILE"
@@ -246,54 +290,87 @@ if [ "$ASSUME_YES" != "1" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Packages and the Zabbly Incus repository
+# Base packages
 # ---------------------------------------------------------------------------
 export DEBIAN_FRONTEND=noninteractive
-# Remove a conflicting pre-existing Zabbly Incus source before the first apt
-# update. Some hosts carry both a .sources file signed by zabbly.asc and the
-# .list file this installer writes with zabbly.gpg; APT rejects that mixture.
-for source_file in /etc/apt/sources.list.d/*; do
-  [ -f "$source_file" ] || continue
-  [ "$source_file" = "/etc/apt/sources.list.d/zabbly-incus-stable.list" ] && continue
-  if grep -q 'pkgs.zabbly.com/incus/stable' "$source_file" 2>/dev/null; then
-    log "Removing duplicate Zabbly Incus source ${source_file}"
-    rm -f "$source_file"
-  fi
-done
-apt-get update
-apt-get install -y --no-install-recommends \
-  ca-certificates curl gnupg lsb-release jq python3-minimal \
-  btrfs-progs util-linux iptables iproute2 \
-  openssh-server fail2ban systemd
+pkg_update
+case "$DISTRO_FAMILY" in
+  debian)
+    # Remove a conflicting pre-existing Zabbly Incus source before the first apt
+    # update. Some hosts carry both a .sources file signed by zabbly.asc and the
+    # .list file this installer writes with zabbly.gpg; APT rejects that mixture.
+    for source_file in /etc/apt/sources.list.d/*; do
+      [ -f "$source_file" ] || continue
+      [ "$source_file" = "/etc/apt/sources.list.d/zabbly-incus-stable.list" ] && continue
+      if grep -q 'pkgs.zabbly.com/incus/stable' "$source_file" 2>/dev/null; then
+        log "Removing duplicate Zabbly Incus source ${source_file}"
+        rm -f "$source_file"
+      fi
+    done
+    pkg_install ca-certificates curl gnupg lsb-release jq python3-minimal \
+      btrfs-progs util-linux iptables iproute2 \
+      openssh-server fail2ban systemd
+    ;;
+  rhel)
+    # No btrfs in the RHEL kernel: the pool is LVM-thin, so lvm2 is required.
+    pkg_install ca-certificates curl gnupg2 jq util-linux lvm2 \
+      iptables iproute openssh-server fail2ban systemd \
+      || die "Could not install the base packages. Enable the base and updates repositories first."
+    ;;
+  arch)
+    pkg_install ca-certificates curl gnupg jq btrfs-progs util-linux lvm2 \
+      iptables iproute2 openssh fail2ban systemd \
+      || die "Could not install the base packages with pacman."
+    ;;
+esac
+case "$DISTRO_FAMILY" in
+  debian)
+    install -d -m 0755 /etc/apt/keyrings
+    if [ ! -s /etc/apt/keyrings/zabbly.gpg ]; then
+      curl -fsSL https://pkgs.zabbly.com/key.asc \
+        | gpg --dearmor --yes -o /etc/apt/keyrings/zabbly.gpg
+      chmod 0644 /etc/apt/keyrings/zabbly.gpg
+    fi
 
-install -d -m 0755 /etc/apt/keyrings
-if [ ! -s /etc/apt/keyrings/zabbly.gpg ]; then
-  curl -fsSL https://pkgs.zabbly.com/key.asc \
-    | gpg --dearmor --yes -o /etc/apt/keyrings/zabbly.gpg
-  chmod 0644 /etc/apt/keyrings/zabbly.gpg
-fi
-
-CODENAME="${VERSION_CODENAME:-noble}"
-if ! curl -fsI "https://pkgs.zabbly.com/incus/stable/dists/${CODENAME}/Release" >/dev/null; then
-  die "Zabbly has no Incus repository for Ubuntu codename '${CODENAME}'. Use 24.04/26.04 or install Incus manually."
-fi
-# Hosts that already installed Incus may have another Zabbly source file with a
-# different signed-by key. APT treats that as a hard conflict, so remove every
-# other source that points at the same Incus stable repository before writing
-# the canonical file below.
-for source_file in /etc/apt/sources.list.d/*; do
-  [ -f "$source_file" ] || continue
-  [ "$source_file" = "/etc/apt/sources.list.d/zabbly-incus-stable.list" ] && continue
-  if grep -q 'pkgs.zabbly.com/incus/stable' "$source_file" 2>/dev/null; then
-    log "Removing duplicate Zabbly Incus source ${source_file}"
-    rm -f "$source_file"
-  fi
-done
-cat > /etc/apt/sources.list.d/zabbly-incus-stable.list <<EOF
+    CODENAME="${VERSION_CODENAME:-noble}"
+    if ! curl -fsI "https://pkgs.zabbly.com/incus/stable/dists/${CODENAME}/Release" >/dev/null; then
+      die "Zabbly has no Incus repository for '${CODENAME}'. Use an Ubuntu LTS or Debian 12/13 release."
+    fi
+    # Hosts that already installed Incus may have another Zabbly source file with
+    # a different signed-by key. APT treats that as a hard conflict, so remove
+    # every other source that points at the same Incus stable repository before
+    # writing the canonical file below.
+    for source_file in /etc/apt/sources.list.d/*; do
+      [ -f "$source_file" ] || continue
+      [ "$source_file" = "/etc/apt/sources.list.d/zabbly-incus-stable.list" ] && continue
+      if grep -q 'pkgs.zabbly.com/incus/stable' "$source_file" 2>/dev/null; then
+        log "Removing duplicate Zabbly Incus source ${source_file}"
+        rm -f "$source_file"
+      fi
+    done
+    cat > /etc/apt/sources.list.d/zabbly-incus-stable.list <<EOF
 deb [signed-by=/etc/apt/keyrings/zabbly.gpg] https://pkgs.zabbly.com/incus/stable ${CODENAME} main
 EOF
-apt-get update
-apt-get install -y incus
+    apt-get update
+    pkg_install incus
+    ;;
+  rhel)
+    if ! pkg_exists incus; then
+      if dnf -y install incus >/dev/null 2>&1; then
+        log "Installed Incus from the distribution repositories"
+      else
+        log "Incus is not in the base repositories; enabling the community COPR"
+        dnf -y install dnf-plugins-core >/dev/null 2>&1 || true
+        dnf -y copr enable ganto/incus >/dev/null 2>&1 \
+          || die "Incus is not packaged for ${PRETTY_NAME:-this distribution}. Enable EPEL/CRB and the ganto/incus COPR, or install Incus manually."
+        dnf -y install incus || die "Could not install Incus from the COPR."
+      fi
+    fi
+    ;;
+  arch)
+    pkg_install incus
+    ;;
+esac
 
 # LXD and Incus share ports/network names. This host is for Incus only.
 if command -v snap >/dev/null 2>&1 && snap list 2>/dev/null | grep -q '^lxd '; then
@@ -304,8 +381,18 @@ if command -v snap >/dev/null 2>&1 && snap list 2>/dev/null | grep -q '^lxd '; t
   snap remove --purge lxd || true
 fi
 systemctl disable --now lxd lxd-agent lxd-installer.socket 2>/dev/null || true
-# N8code uses fail2ban only; UFW is not part of the host policy.
+# N8code uses fail2ban only; firewalls are managed by the host operator.
 systemctl disable --now ufw 2>/dev/null || true
+
+# SELinux: Incus privileged containers need a policy we do not ship, so an
+# enforcing host cannot run workspaces. Switch to permissive and say so once.
+if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce 2>/dev/null)" = "Enforcing" ]; then
+  warn "SELinux is enforcing; n8code workspaces need permissive mode. Setting SELINUX=permissive."
+  setenforce 0 2>/dev/null || true
+  if [ -f /etc/selinux/config ]; then
+    sed -i 's/^SELINUX=.*/SELINUX=permissive/' /etc/selinux/config
+  fi
+fi
 
 incus --version
 log "Incus installed: $(incus version | head -1)"
@@ -321,11 +408,11 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# btrfs loop pool
+# Storage pool: btrfs loop where the kernel has btrfs, LVM-thin otherwise
 # ---------------------------------------------------------------------------
 mkdir -p "$(dirname "$POOL_PATH")"
 if [ ! -f "$POOL_PATH" ]; then
-  log "Creating ${POOL_SIZE} sparse btrfs image at ${POOL_PATH}"
+  log "Creating ${POOL_SIZE} sparse ${POOL_DRIVER} image at ${POOL_PATH}"
   truncate -s "$POOL_SIZE" "$POOL_PATH"
 fi
 
@@ -339,12 +426,23 @@ log "Loop device: ${LOOP_DEVICE} -> ${POOL_PATH}"
 if incus storage list --format csv -c n | grep -qx "$POOL_NAME"; then
   log "Storage pool ${POOL_NAME} already exists"
 else
-  log "Creating btrfs pool ${POOL_NAME}"
+  log "Creating ${POOL_DRIVER} pool ${POOL_NAME}"
   # The Incus storage-create CLI can stay attached after the pool is created;
   # tolerate a timeout and verify the result.
-  timeout 300 incus storage create "$POOL_NAME" btrfs "source=${LOOP_DEVICE}" source.wipe=true || true
+  if [ "$POOL_DRIVER" = "lvm" ]; then
+    timeout 300 incus storage create "$POOL_NAME" lvm "source=${LOOP_DEVICE}" \
+      source.wipe=true lvm.thinpool_name=n8code || true
+  else
+    timeout 300 incus storage create "$POOL_NAME" btrfs "source=${LOOP_DEVICE}" source.wipe=true || true
+  fi
   incus storage list --format csv -c n | grep -qx "$POOL_NAME" \
     || die "Storage pool ${POOL_NAME} was not created. Check: incus storage list; journalctl -u incus"
+fi
+# Thin pools need a volume size ceiling so Incus can allocate workspace rootfs
+# volumes; the btrfs driver sizes them from the filesystem instead.
+if [ "$POOL_DRIVER" = "lvm" ]; then
+  incus storage set "$POOL_NAME" volume.size 20GiB >/dev/null 2>&1 || true
+  incus storage set "$POOL_NAME" volume.block.filesystem ext4 >/dev/null 2>&1 || true
 fi
 
 # ---------------------------------------------------------------------------
@@ -379,6 +477,19 @@ grow_pool() {
   log "Growing storage pool ${POOL_NAME} from $((current_kb / 1024 / 1024))G to $((target_kb / 1024 / 1024))G"
   truncate -s "${target_kb}K" "$POOL_PATH" || { warn "Could not extend ${POOL_PATH}"; return 0; }
   losetup -c "$loopdev" 2>/dev/null || true
+  if [ "$POOL_DRIVER" = "lvm" ]; then
+    # Extend the backing PV, then the thin pool the pool uses.
+    pvresize "$loopdev" >/dev/null 2>&1 || { warn "Could not resize the LVM PV on ${loopdev}"; return 0; }
+    local vg thin
+    vg="$(incus storage get "$POOL_NAME" source 2>/dev/null || echo "")"
+    thin="$(incus storage get "$POOL_NAME" lvm.thinpool_name 2>/dev/null || echo n8code)"
+    if [ -n "$vg" ]; then
+      lvextend -l +100%FREE "/dev/${vg}/${thin}" >/dev/null 2>&1 \
+        || warn "Could not grow the ${vg}/${thin} thin pool"
+    fi
+    df -h "$mountpoint" 2>/dev/null | tail -1 || true
+    return 0
+  fi
   if ! btrfs filesystem resize max "$mountpoint" >/dev/null 2>&1; then
     warn "Could not grow btrfs on ${mountpoint}"
     return 0
@@ -447,7 +558,7 @@ fi
 # ---------------------------------------------------------------------------
 cat > /etc/systemd/system/n8code-incus-fast-loop.service <<EOF
 [Unit]
-Description=Attach btrfs loop image for the Incus ${POOL_NAME} storage pool
+Description=Attach the ${POOL_DRIVER} loop image for the Incus ${POOL_NAME} storage pool
 DefaultDependencies=no
 After=local-fs.target
 Before=incus.socket incus.service incus-startup.service
@@ -456,7 +567,7 @@ Requires=local-fs.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# Incus stores the btrfs filesystem UUID as the pool source, so any free loop
+# Incus stores the filesystem or LVM UUID as the pool source, so any free loop
 # device is fine. Do not pin /dev/loopN across reboots.
 ExecStart=/bin/bash -c 'if losetup -j ${POOL_PATH} | grep -q .; then exit 0; fi; exec losetup --find --show ${POOL_PATH}'
 
@@ -479,7 +590,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/bash -c '/usr/sbin/iptables -C FORWARD -i incusbr0 -j ACCEPT 2>/dev/null || /usr/sbin/iptables -I FORWARD 1 -i incusbr0 -j ACCEPT; /usr/sbin/iptables -C FORWARD -o incusbr0 -j ACCEPT 2>/dev/null || /usr/sbin/iptables -I FORWARD 1 -o incusbr0 -j ACCEPT'
+ExecStart=/bin/bash -c 'IPT=$(command -v iptables || echo /usr/sbin/iptables); $IPT -C FORWARD -i incusbr0 -j ACCEPT 2>/dev/null || $IPT -I FORWARD 1 -i incusbr0 -j ACCEPT; $IPT -C FORWARD -o incusbr0 -j ACCEPT 2>/dev/null || $IPT -I FORWARD 1 -o incusbr0 -j ACCEPT'
 
 [Install]
 WantedBy=multi-user.target

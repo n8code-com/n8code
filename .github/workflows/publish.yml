@@ -1,0 +1,67 @@
+name: publish
+
+# get.n8code.com is a mirror of this repository. Every push to main copies the
+# installer, the host installer and the image manifest into the public S3 bucket
+# behind CloudFront, so refreshing the installer never needs a control-plane
+# deploy.
+#
+# Required repository secrets:
+#   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY  key with s3:PutObject on the bucket
+#   AWS_REGION                                e.g. eu-west-2
+#   GET_S3_BUCKET                             e.g. n8code-get
+#   GET_DISTRIBUTION_ID                       CloudFront distribution to invalidate
+#
+# The image tarball is too large for git and is uploaded by the operator when an
+# image is published; this workflow only refreshes the small text artifacts.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "n8code"
+      - "install-host.sh"
+      - "manifest.json"
+      - "workspace/**"
+      - "infra/**"
+      - ".github/workflows/publish.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify shell syntax
+        run: |
+          bash -n n8code
+          bash -n install-host.sh
+
+      - name: Upload the installer and manifest
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          BUCKET: ${{ secrets.GET_S3_BUCKET }}
+        run: |
+          set -euo pipefail
+          : "${BUCKET:?GET_S3_BUCKET secret is missing}"
+          aws s3 cp n8code        "s3://${BUCKET}/n8code"        --content-type text/x-shellscript --cache-control "no-cache"
+          aws s3 cp install-host.sh "s3://${BUCKET}/install-host.sh" --content-type text/x-shellscript --cache-control "no-cache"
+          aws s3 cp manifest.json "s3://${BUCKET}/manifest.json" --content-type application/json   --cache-control "no-cache"
+
+      - name: Invalidate CloudFront
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          DISTRIBUTION: ${{ secrets.GET_DISTRIBUTION_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DISTRIBUTION:-}" ]; then
+            aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" \
+              --paths "/n8code" "/install-host.sh" "/manifest.json" "/" >/dev/null
+          fi

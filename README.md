@@ -67,6 +67,49 @@ The control plane Remove server dialog runs the same command with
 `--detached`: the host-user removal is scheduled 45 seconds later so the SSH
 session that invoked it can finish.
 
+## Supported systems
+
+| System | Incus from | Workspace pool |
+|---|---|---|
+| Ubuntu 22.04 / 24.04 / 26.04 | Zabbly apt repository | btrfs loop file |
+| Debian 12 / 13 | Zabbly apt repository | btrfs loop file |
+| Fedora | distribution or `ganto/incus` COPR | btrfs loop file |
+| Arch / Manjaro | `extra` | btrfs loop file |
+| CentOS Stream, Alma, Rocky, RHEL | `ganto/incus` COPR | **LVM-thin** loop file |
+
+Requirements: x86_64, systemd, root, a kernel with btrfs **or** LVM-thin, and
+`losetup`. The RHEL family has no btrfs in the kernel, so the pool uses
+LVM-thin there: snapshots still work, creating a workspace is slower. SELinux
+must be permissive for privileged workspace containers; the installer switches
+it and says so.
+
+The workspace image is amd64 only. arm64 hosts are rejected with a clear error
+until an arm64 image is published.
+
+## Publishing
+
+`get.n8code.com` is a static mirror of this repository. Nothing on it talks to
+the control plane:
+
+| URL | Object |
+|---|---|
+| `/` | `n8code` |
+| `/n8code` | `n8code` |
+| `/install-host.sh` | `install-host.sh` |
+| `/manifest.json` | `manifest.json` (published image version, fingerprint, sha256, URL) |
+| `/downloads/*` | images and desktop release files |
+
+Every push to `main` runs `.github/workflows/publish.yml`, which uploads the
+three text files to the bucket and invalidates CloudFront. Secrets needed:
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `GET_S3_BUCKET`,
+`GET_DISTRIBUTION_ID`.
+
+Publishing an image is an operator action: bake, upload the tarball to
+`/downloads/`, then update `manifest.json` with the version, fingerprint,
+sha256, URL and size and push. Hosts pick it up on `n8code update`; no
+control-plane deploy is involved. The API is used only for enrollment
+(`/api/fleet/enroll`, `/enroll/progress`, `/enroll/complete`, `/enroll/fail`).
+
 ## Update a host
 
 After a change is pushed to this repository:

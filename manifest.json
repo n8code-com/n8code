@@ -1,0 +1,17 @@
+{
+  "version": null,
+  "fingerprint": null,
+  "sha256": null,
+  "url": null,
+  "sizeBytes": 0,
+  "publishedAt": null,
+  "notes": "No workspace image is published. Hosts installed now get the host runtime only; 'n8code update' imports an image as soon as one is published here. Publish with: bake, upload the tarball to get.n8code.com/downloads/, then set version/fingerprint/sha256/url/sizeBytes in this file.",
+  "site": {
+    "version": "2026.12.13-sites",
+    "fingerprint": "dd6b223a04c4cb794c00f21bd3b7e8b720ce1dd6caaa24f5ed040a49fa650ac4",
+    "sha256": "dd6b223a04c4cb794c00f21bd3b7e8b720ce1dd6caaa24f5ed040a49fa650ac4",
+    "url": "https://api.eu.n8code.com/api/fleet/image/n8code-site.tar.gz",
+    "sizeBytes": 224870660,
+    "notes": "Site/edge runtime image 2026.12.13-sites. Moves to get.n8code.com/downloads/ with the next upload."
+  }
+}

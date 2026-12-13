@@ -25,6 +25,9 @@ KEY_PATH="/tmp/n8code-enroll.pub"
 WORK_DIR="/var/lib/n8code"
 HOST_ENV="/etc/n8code/host.env"
 INSTALLER_URL="${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}"
+# The public repo publishes the image manifest next to the scripts, so a new
+# image or installer never needs a control-plane deploy to become visible.
+MANIFEST_URL="${N8CODE_MANIFEST_URL:-https://get.n8code.com/manifest.json}"
 
 log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m[n8code]\033[0m %s\n' "$*" >&2; }
@@ -171,8 +174,8 @@ run_update() {
 
   stage_event check "Checking the published workspace image"
   local manifest
-  manifest="$(curl -fsSL --retry 3 --connect-timeout 20 "${control_plane}/api/fleet/image/manifest")" \
-    || fail_update "Could not read the image manifest from ${control_plane}"
+  manifest="$(curl -fsSL --retry 3 --connect-timeout 20 "${MANIFEST_URL}")" \
+    || fail_update "Could not read the image manifest from ${MANIFEST_URL}"
   local version fingerprint sha url size
   version="$(jq -r '.version // empty' <<<"$manifest")"
   fingerprint="$(jq -r '.fingerprint // empty' <<<"$manifest")"
@@ -540,7 +543,13 @@ run_uninstall() {
   if [ "$purge_packages" = "1" ]; then
     log "Purging the incus package"
     export DEBIAN_FRONTEND=noninteractive
-    apt-get remove --purge -y incus >/dev/null 2>&1 || warn "Could not purge incus"
+    if command -v apt-get >/dev/null 2>&1; then
+      apt-get remove --purge -y incus >/dev/null 2>&1 || warn "Could not purge incus"
+    elif command -v dnf >/dev/null 2>&1; then
+      dnf remove -y incus >/dev/null 2>&1 || warn "Could not remove incus"
+    elif command -v pacman >/dev/null 2>&1; then
+      pacman -Rns --noconfirm incus >/dev/null 2>&1 || warn "Could not remove incus"
+    fi
   fi
 
   log "n8code host teardown complete"
@@ -633,8 +642,13 @@ trap on_error ERR
 
 . /etc/os-release
 case "${ID:-}" in
-  ubuntu) ;;
-  *) die "n8code host enrollment targets Ubuntu; found ${ID:-unknown}." ;;
+  ubuntu|debian|linuxmint|pop|fedora|rhel|centos|almalinux|rocky|ol|arch|manjaro) ;;
+  *)
+    case " ${ID_LIKE:-} " in
+      *" ubuntu "*|*" debian "*|*" fedora "*|*" rhel "*|*" arch "*) ;;
+      *) die "n8code supports Ubuntu, Debian, Fedora, CentOS Stream/Alma/Rocky and Arch; found ${ID:-unknown}." ;;
+    esac
+    ;;
 esac
 
 case "$(uname -m)" in
@@ -646,8 +660,17 @@ log "Installing n8code on ${PRETTY_NAME:-Ubuntu} ($(uname -r))"
 
 if ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update
-  apt-get install -y --no-install-recommends ca-certificates curl jq coreutils
+  case "${ID:-}" in
+    ubuntu|debian|linuxmint|pop)
+      apt-get update
+      apt-get install -y --no-install-recommends ca-certificates curl jq coreutils ;;
+    fedora|rhel|centos|almalinux|rocky|ol)
+      dnf install -y ca-certificates curl jq coreutils ;;
+    arch|manjaro)
+      pacman -Sy --noconfirm ca-certificates curl jq coreutils ;;
+    *)
+      apt-get update && apt-get install -y --no-install-recommends ca-certificates curl jq coreutils ;;
+  esac
 fi
 
 detect_public_ip() {
@@ -718,15 +741,26 @@ claim() {
 
 NODE_ID="$(claim nodeId)"
 PUBLIC_KEY="$(claim publicKey)"
-IMAGE_URL="$(claim imageUrl)"
-IMAGE_SHA="$(claim imageSha256)"
-IMAGE_VERSION="$(claim imageVersion)"
-INSTALLER_URL="$(claim installerUrl)"
-INSTALLER_SHA="$(claim installerSha256)"
 LABEL="$(claim label)"
 [ -n "$SERVER_NAME" ] && LABEL="$SERVER_NAME"
-[ -n "$NODE_ID" ] && [ -n "$PUBLIC_KEY" ] && [ -n "$INSTALLER_URL" ] \
+[ -n "$NODE_ID" ] && [ -n "$PUBLIC_KEY" ] \
   || die "The control plane returned an incomplete enrollment response."
+
+# The control plane only registers the host. The image, the installer and the
+# published versions all come from the public engine repository.
+INSTALLER_URL="$(claim installerUrl)"
+[ -n "$INSTALLER_URL" ] || INSTALLER_URL="${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}"
+INSTALLER_SHA="$(claim installerSha256)"
+
+IMAGE_URL=""
+IMAGE_SHA=""
+IMAGE_VERSION=""
+MANIFEST_JSON="$(curl -fsSL --retry 3 --connect-timeout 20 "$MANIFEST_URL" 2>/dev/null || true)"
+if [ -n "$MANIFEST_JSON" ]; then
+  IMAGE_URL="$(jq -r --arg arch "$ARCH" '(.images[$arch].url) // .url // empty' <<<"$MANIFEST_JSON")"
+  IMAGE_SHA="$(jq -r --arg arch "$ARCH" '(.images[$arch].sha256) // .sha256 // empty' <<<"$MANIFEST_JSON")"
+  IMAGE_VERSION="$(jq -r --arg arch "$ARCH" '(.images[$arch].version) // .version // empty' <<<"$MANIFEST_JSON")"
+fi
 
 log "Enrolled as ${LABEL} (${NODE_ID})"
 if [ -n "$IMAGE_URL" ]; then
