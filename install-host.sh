@@ -426,17 +426,34 @@ log "Loop device: ${LOOP_DEVICE} -> ${POOL_PATH}"
 if incus storage list --format csv -c n | grep -qx "$POOL_NAME"; then
   log "Storage pool ${POOL_NAME} already exists"
 else
+  # Wait for the daemon to finish `admin init` before adding a second pool: a
+  # fresh host can still be creating its default pool, and a create that races
+  # it fails with a transient error.
+  for _ in $(seq 1 30); do
+    incus storage list --format csv -c n >/dev/null 2>&1 && break
+    sleep 1
+  done
   log "Creating ${POOL_DRIVER} pool ${POOL_NAME}"
-  # The Incus storage-create CLI can stay attached after the pool is created;
-  # tolerate a timeout and verify the result.
-  if [ "$POOL_DRIVER" = "lvm" ]; then
-    timeout 300 incus storage create "$POOL_NAME" lvm "source=${LOOP_DEVICE}" \
-      source.wipe=true lvm.thinpool_name=n8code || true
-  else
-    timeout 300 incus storage create "$POOL_NAME" btrfs "source=${LOOP_DEVICE}" source.wipe=true || true
-  fi
+  create_error=""
+  for attempt in 1 2 3; do
+    # The Incus storage-create CLI can stay attached after the pool is created;
+    # tolerate a timeout and verify the result afterwards.
+    if [ "$POOL_DRIVER" = "lvm" ]; then
+      create_error="$(timeout 300 incus storage create "$POOL_NAME" lvm \
+        "source=${LOOP_DEVICE}" source.wipe=true lvm.thinpool_name=n8code 2>&1)" || true
+    else
+      create_error="$(timeout 300 incus storage create "$POOL_NAME" btrfs \
+        "source=${LOOP_DEVICE}" source.wipe=true 2>&1)" || true
+    fi
+    if incus storage list --format csv -c n | grep -qx "$POOL_NAME"; then
+      create_error=""
+      break
+    fi
+    warn "Pool ${POOL_NAME} create attempt ${attempt}/3 did not land: ${create_error##*$'\n'}"
+    sleep 5
+  done
   incus storage list --format csv -c n | grep -qx "$POOL_NAME" \
-    || die "Storage pool ${POOL_NAME} was not created. Check: incus storage list; journalctl -u incus"
+    || die "Storage pool ${POOL_NAME} was not created: ${create_error:-unknown error}. Check: incus storage list; journalctl -u incus"
 fi
 # Thin pools need a volume size ceiling so Incus can allocate workspace rootfs
 # volumes; the btrfs driver sizes them from the filesystem instead.
