@@ -228,6 +228,8 @@ case "$DISTRO_FAMILY" in
   rhel) POOL_DRIVER="lvm" ;;
   *) POOL_DRIVER="btrfs" ;;
 esac
+# Volume group the LVM pool lives in; created by this installer when missing.
+LVM_VG="${N8CODE_LVM_VG:-n8code}"
 log "Installing N8code Incus host on ${PRETTY_NAME:-Linux} ($(uname -r)): ${DISTRO_FAMILY} packages, ${POOL_DRIVER} pool"
 
 pkg_update() {
@@ -314,8 +316,15 @@ case "$DISTRO_FAMILY" in
   rhel)
     # No btrfs in the RHEL kernel: the pool is LVM-thin, so lvm2 is required.
     pkg_install ca-certificates curl gnupg2 jq util-linux lvm2 \
-      iptables iproute openssh-server fail2ban systemd \
+      iptables iproute openssh-server systemd \
       || die "Could not install the base packages. Enable the base and updates repositories first."
+    # fail2ban lives in EPEL, not in the base repositories, so it is optional
+    # here: a host without it still installs and the jail block is skipped.
+    if ! pkg_exists fail2ban; then
+      dnf -y install epel-release >/dev/null 2>&1 || true
+      pkg_install fail2ban >/dev/null 2>&1 \
+        || warn "fail2ban is not available on this distribution; skipping the SSH jail."
+    fi
     ;;
   arch)
     pkg_install ca-certificates curl gnupg jq btrfs-progs util-linux lvm2 \
@@ -450,8 +459,13 @@ else
     # The Incus storage-create CLI can stay attached after the pool is created;
     # tolerate a timeout and verify the result afterwards.
     if [ "$POOL_DRIVER" = "lvm" ]; then
+      # Incus 6.x mishandles a raw block device for the LVM driver ("Failed to
+      # wipe headers from disk \"<pool>\""), so create the volume group here and
+      # let Incus own the thin pool inside it.
+      pvcreate -y "$LOOP_DEVICE" >/dev/null 2>&1 || true
+      vgcreate "$LVM_VG" "$LOOP_DEVICE" >/dev/null 2>&1 || true
       create_error="$(timeout 300 incus storage create "$POOL_NAME" lvm \
-        "source=${LOOP_DEVICE}" source.wipe=true lvm.thinpool_name=n8code 2>&1)" || true
+        "source=${LVM_VG}" lvm.thinpool_name=n8code 2>&1)" || true
     else
       create_error="$(timeout 300 incus storage create "$POOL_NAME" btrfs \
         "source=${LOOP_DEVICE}" source.wipe=true 2>&1)" || true
@@ -509,7 +523,7 @@ grow_pool() {
     # Extend the backing PV, then the thin pool the pool uses.
     pvresize "$loopdev" >/dev/null 2>&1 || { warn "Could not resize the LVM PV on ${loopdev}"; return 0; }
     local vg thin
-    vg="$(incus storage get "$POOL_NAME" source 2>/dev/null || echo "")"
+    vg="$(incus storage get "$POOL_NAME" source 2>/dev/null || echo "$LVM_VG")"
     thin="$(incus storage get "$POOL_NAME" lvm.thinpool_name 2>/dev/null || echo n8code)"
     if [ -n "$vg" ]; then
       lvextend -l +100%FREE "/dev/${vg}/${thin}" >/dev/null 2>&1 \
