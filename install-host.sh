@@ -365,14 +365,23 @@ EOF
     ;;
   rhel)
     if ! pkg_exists incus; then
+      dnf -y install epel-release >/dev/null 2>&1 || true
+      dnf -y install dnf-plugins-core >/dev/null 2>&1 || true
       if dnf -y install incus >/dev/null 2>&1; then
         log "Installed Incus from the distribution repositories"
       else
-        log "Incus is not in the base repositories; enabling the community COPR"
-        dnf -y install dnf-plugins-core >/dev/null 2>&1 || true
-        dnf -y copr enable ganto/incus >/dev/null 2>&1 \
-          || die "Incus is not packaged for ${PRETTY_NAME:-this distribution}. Enable EPEL/CRB and the ganto/incus COPR, or install Incus manually."
-        dnf -y install incus || die "Could not install Incus from the COPR."
+        # No Incus in the base repos on the RHEL family; the RHEL-compatible
+        # builds live in community COPRs. Try the maintained ones in order.
+        incus_installed=0
+        for project in mrabek/incus jurav59/incus; do
+          log "Enabling the ${project} COPR for Incus"
+          dnf -y copr enable "$project" >/dev/null 2>&1 || continue
+          if dnf -y install incus; then
+            incus_installed=1
+            break
+          fi
+        done
+        [ "$incus_installed" = "1" ] || die "Incus is not available for ${PRETTY_NAME:-this distribution}. Enable EPEL/CRB and the mrabek/incus COPR, or install Incus manually."
       fi
     fi
     ;;
