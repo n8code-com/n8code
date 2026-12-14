@@ -52,12 +52,6 @@ ENGINE_VERSION="$(git -C "$ENGINE_DIR" rev-parse HEAD 2>/dev/null || true)"
 NO_IMAGE="${N8CODE_NO_IMAGE:-0}"
 CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.sg.n8code.com}"
 SITE_IMAGE_NAME="${N8CODE_SITE_IMAGE:-n8code-site}"
-SITE_IMAGE_FILE="${N8CODE_SITE_IMAGE_FILE:-}"
-SITE_IMAGE_REMOTE="${N8CODE_SITE_IMAGE_REMOTE:-}"
-SITE_IMAGE_VERSION="${N8CODE_SITE_IMAGE_VERSION:-}"
-SITE_IMAGE_FINGERPRINT="${N8CODE_SITE_IMAGE_FINGERPRINT:-}"
-SITE_IMAGE_SHA256="${N8CODE_SITE_IMAGE_SHA256:-}"
-SITE_IMAGE_URL="${N8CODE_SITE_IMAGE_URL:-}"
 SITE_PROFILE="${N8CODE_SITE_PROFILE:-n8code-site}"
 SITE_EDGE_PORT="${N8CODE_SITE_EDGE_PORT:-8090}"
 EDGE_CONTAINER="${N8CODE_EDGE_CONTAINER:-n8code-edge}"
@@ -120,13 +114,7 @@ Options:
   --image-sha256 SHA      Published image tarball sha256
   --image-url URL         Published image URL for future updates
   --no-image              Install the host runtime without a golden image
-  --site-image-file PATH  Optional n8code-site image tarball
-  --site-image-remote REM Incus remote image for n8code-site
   --site-image-name NAME  Site/edge image alias (default: n8code-site)
-  --site-image-version V  Published site image version
-  --site-image-fingerprint FP  Published site image fingerprint
-  --site-image-sha256 SHA Published site image sha256
-  --site-image-url URL    Published site image URL
   --site-profile NAME     Site/edge profile (default: n8code-site)
   --site-edge-port PORT   Host port for the shared-mode edge (default: 8090)
   --edge-mode MODE        auto, direct, shared or off (default: auto)
@@ -158,13 +146,7 @@ while [ $# -gt 0 ]; do
     --image-fingerprint) IMAGE_FINGERPRINT="$2"; shift 2 ;;
     --image-sha256) IMAGE_SHA256="$2"; shift 2 ;;
     --no-image) NO_IMAGE=1; shift ;;
-    --site-image-file) SITE_IMAGE_FILE="$2"; shift 2 ;;
-    --site-image-remote) SITE_IMAGE_REMOTE="$2"; shift 2 ;;
     --site-image-name) SITE_IMAGE_NAME="$2"; shift 2 ;;
-    --site-image-version) SITE_IMAGE_VERSION="$2"; shift 2 ;;
-    --site-image-fingerprint) SITE_IMAGE_FINGERPRINT="$2"; shift 2 ;;
-    --site-image-sha256) SITE_IMAGE_SHA256="$2"; shift 2 ;;
-    --site-image-url) SITE_IMAGE_URL="$2"; shift 2 ;;
     --site-profile) SITE_PROFILE="$2"; shift 2 ;;
     --site-edge-port) SITE_EDGE_PORT="$2"; shift 2 ;;
     --edge-mode) EDGE_MODE="$2"; shift 2 ;;
@@ -305,13 +287,13 @@ case "$DISTRO_FAMILY" in
         rm -f "$source_file"
       fi
     done
-    pkg_install ca-certificates curl gnupg lsb-release jq python3-minimal \
+    pkg_install ca-certificates curl git gnupg lsb-release jq python3-minimal \
       btrfs-progs util-linux iptables iproute2 \
       openssh-server fail2ban systemd
     ;;
   rhel)
     # No btrfs in the RHEL kernel: the pool is LVM-thin, so lvm2 is required.
-    pkg_install ca-certificates curl gnupg2 jq util-linux lvm2 \
+    pkg_install ca-certificates curl git gnupg2 jq util-linux lvm2 \
       iptables iproute openssh-server systemd \
       || die "Could not install the base packages. Enable the base and updates repositories first."
     # fail2ban lives in EPEL, not in the base repositories, so it is optional
@@ -323,7 +305,7 @@ case "$DISTRO_FAMILY" in
     fi
     ;;
   arch)
-    pkg_install ca-certificates curl gnupg jq btrfs-progs util-linux lvm2 \
+    pkg_install ca-certificates curl git gnupg jq btrfs-progs util-linux lvm2 \
       iptables iproute2 openssh fail2ban systemd \
       || die "Could not install the base packages with pacman."
     ;;
@@ -1071,14 +1053,14 @@ N8CODE_IMAGE_FILE=
 N8CODE_IMAGE_VERSION=${IMAGE_VERSION:-built}
 N8CODE_ENGINE_VERSION=${ENGINE_VERSION}
 N8CODE_IMAGE_FINGERPRINT=${IMAGE_FINGERPRINT}
-N8CODE_IMAGE_SHA256=${IMAGE_SHA256}
+N8CODE_IMAGE_SHA256=
 N8CODE_IMAGE_URL=
 N8CODE_SITE_IMAGE=${SITE_IMAGE_NAME}
 N8CODE_SITE_PROFILE=${SITE_PROFILE}
-N8CODE_SITE_IMAGE_VERSION=${SITE_IMAGE_VERSION}
-N8CODE_SITE_IMAGE_FINGERPRINT=${SITE_IMAGE_FINGERPRINT}
-N8CODE_SITE_IMAGE_SHA256=${SITE_IMAGE_SHA256}
-N8CODE_SITE_IMAGE_URL=${SITE_IMAGE_URL}
+N8CODE_SITE_IMAGE_VERSION=
+N8CODE_SITE_IMAGE_FINGERPRINT=
+N8CODE_SITE_IMAGE_SHA256=
+N8CODE_SITE_IMAGE_URL=
 N8CODE_EDGE_CONTAINER=${EDGE_CONTAINER}
 N8CODE_EDGE_MODE=${EDGE_MODE_ACTUAL}
 N8CODE_SITE_EDGE_PORT=${SITE_EDGE_PORT}
