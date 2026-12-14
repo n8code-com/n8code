@@ -778,18 +778,25 @@ MOZILLA_PIN
   return 0
 }
 
-if ! firefox_is_mozilla_deb || [ ! -f /usr/share/applications/firefox.desktop ]; then
-  if install_n8code_browser; then
+# Firefox is a bundle, not part of the base image. Install it only when the
+# workspace selected it; the bundle installer records the id before calling this
+# profile so the browser settings below are applied in the same run.
+if grep -qx firefox /etc/n8code/bundles 2>/dev/null; then
+  if ! firefox_is_mozilla_deb || [ ! -f /usr/share/applications/firefox.desktop ]; then
+    if install_n8code_browser; then
+      printf '%s\n' "$BROWSER_PROFILE_VERSION" > /etc/n8code/browser-profile
+      log "installed Firefox from the Mozilla deb"
+    else
+      # Do not advance the browser marker: the control plane re-applies the
+      # profile on the next start until the install succeeds.
+      log "browser install failed; retrying on the next workspace start"
+    fi
+  elif [ "$(cat /etc/n8code/browser-profile 2>/dev/null || true)" != "$BROWSER_PROFILE_VERSION" ]; then
     printf '%s\n' "$BROWSER_PROFILE_VERSION" > /etc/n8code/browser-profile
-    log "installed Firefox from the Mozilla deb"
-  else
-    # Do not advance the browser marker: the control plane re-applies the
-    # profile on the next start until the install succeeds.
-    log "browser install failed; retrying on the next workspace start"
+    log "browser already installed"
   fi
-elif [ "$(cat /etc/n8code/browser-profile 2>/dev/null || true)" != "$BROWSER_PROFILE_VERSION" ]; then
-  printf '%s\n' "$BROWSER_PROFILE_VERSION" > /etc/n8code/browser-profile
-  log "browser already installed"
+else
+  log "Firefox is a bundle; skipping the browser install"
 fi
 
 install -d -m 0755 /etc/firefox/policies

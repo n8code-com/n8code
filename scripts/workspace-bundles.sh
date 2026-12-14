@@ -28,6 +28,10 @@ touch "$STATE_FILE"
 
 is_installed() { grep -qx "$1" "$STATE_FILE" 2>/dev/null; }
 mark_installed() { is_installed "$1" || echo "$1" >>"$STATE_FILE"; }
+unmark_installed() {
+  grep -vx "$1" "$STATE_FILE" >"$STATE_FILE.tmp" 2>/dev/null || true
+  mv "$STATE_FILE.tmp" "$STATE_FILE" 2>/dev/null || true
+}
 
 bundle_git() {
   have git && have jq && have rg && have tmux && { mark_installed git; return 0; }
@@ -89,16 +93,25 @@ bundle_desktop() {
 bundle_firefox() {
   if have firefox; then mark_installed firefox; return 0; fi
   log "installing Firefox"
+  # Mark first: the workspace profile installs the browser only when the id is
+  # recorded, and it applies the policies and the xdg-open wrapper in the same
+  # run. Unmark on failure so the next start retries.
+  mark_installed firefox
   install -d -m 0755 /etc/apt/keyrings
   if [ ! -s /etc/apt/keyrings/packages.mozilla.org.asc ]; then
-    curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg \
-      -o /etc/apt/keyrings/packages.mozilla.org.asc >/dev/null 2>&1 || return 1
+    curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg       -o /etc/apt/keyrings/packages.mozilla.org.asc >/dev/null 2>&1       || { unmark_installed firefox; return 1; }
   fi
-  printf 'deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main\n' \
-    >/etc/apt/sources.list.d/mozilla.list
+  printf 'deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main
+'     >/etc/apt/sources.list.d/mozilla.list
   apt-get update >/dev/null 2>&1 || true
-  pkg firefox >/dev/null 2>&1 || return 1
-  mark_installed firefox
+  if ! pkg firefox >/dev/null 2>&1; then
+    unmark_installed firefox
+    return 1
+  fi
+  if [ -x /usr/local/bin/n8code-workspace-profile ]; then
+    /usr/local/bin/n8code-workspace-profile >/dev/null 2>&1 || true
+  fi
+  have firefox || { unmark_installed firefox; return 1; }
 }
 
 bundle_android() {
