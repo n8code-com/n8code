@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# Build the golden n8code workspace image from a stock Ubuntu cloud image.
+#
+# Run on an Incus host that already ran `install-host.sh` (so the `n8code-ws`
+# profile, the `fast` pool and the `n8code` SSH user exist). The build happens in
+# a throwaway container that inherits that profile, exactly like a workspace, so
+# Docker/CRIU and the privileged settings are exercised before publish.
+#
+#   sudo bash scripts/build-image.sh            # build and publish as n8code
+#   sudo bash scripts/build-image.sh --verify-only <container>
+#
+# What the image carries: the base runtime (git, CLI tools, Node, Python, uv,
+# mise, Docker, CRIU) and the workspace profile. It does NOT carry the desktop,
+# Firefox, the Android SDK or the build tools: those are workspace bundles the
+# owner selects, installed inside the workspace afterwards.
+#
+# The script always verifies the result before publishing. An unverified publish
+# is how the 2026.12.09 image ended up with a 0-byte libc.
+set -euo pipefail
+
+BASE_IMAGE="${N8CODE_BASE_IMAGE:-images:ubuntu/24.04}"
+BUILD_NAME="${N8CODE_BUILD_NAME:-n8code-build}"
+ALIAS="${N8CODE_IMAGE_ALIAS:-n8code}"
+PROFILE="${N8CODE_BUILD_PROFILE:-n8code-ws}"
+POOL="${N8CODE_POOL:-fast}"
+EXPORT_PATH="${N8CODE_EXPORT_PATH:-/var/lib/n8code/n8code.tar.gz}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+log() { printf '\n\033[1;34m[n8code-build]\033[0m %s\n' "$*"; }
+warn() { printf '\n\033[1;33m[n8code-build]\033[0m %s\n' "$*" >&2; }
+die() { printf '\n\033[1;31m[n8code-build]\033[0m %s\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || die "Run as root (sudo)."
+command -v incus >/dev/null 2>&1 || die "Incus is not installed on this host."
+incus profile show "$PROFILE" >/dev/null 2>&1 || die "Profile ${PROFILE} is missing; run install-host.sh first."
+
+inside() { incus exec "$BUILD_NAME" -- "$@"; }
+push() { incus file push "$1" "$BUILD_NAME$2"; }
+
+# ---------------------------------------------------------------------------
+# Verification
+# ---------------------------------------------------------------------------
+verify_image() {
+  local name="$1"
+  local failures=0
+  check() {
+    local label="$1"
+    shift
+    if incus exec "$name" -- bash -lc "$*" >/dev/null 2>&1; then
+      printf '  ok    %s\n' "$label"
+    else
+      printf '  FAIL  %s\n' "$label"
+      failures=$((failures + 1))
+    fi
+  }
+  log "Verifying the image"
+  # libc must be a real file: the 2026.12.09 image shipped it as 0 bytes.
+  check "libc is intact" 'test "$(stat -c%s /usr/lib/x86_64-linux-gnu/libc.so.6)" -gt 1000000'
+  check "dpkg database is populated" 'test "$(ls /var/lib/dpkg/info | wc -l)" -gt 200'
+  check "libc is loadable" 'ldd /bin/bash'
+  check "node runs" 'node -v'
+  check "npm runs" 'npm -v'
+  check "pnpm installed" 'pnpm --version'
+  check "python runs" 'python3 -V'
+  check "uv installed" 'test -x /home/dev/.local/bin/uv'
+  check "mise installed" 'test -x /home/dev/.local/bin/mise'
+  check "git installed" 'git --version'
+  check "docker installed" 'docker --version'
+  check "criu installed" 'criu --version'
+  check "workspace profile helper" 'test -x /usr/local/bin/n8code-workspace-profile'
+  check "android bake script" 'test -x /usr/local/bin/n8code-android-bake'
+  check "history helper" 'test -x /usr/local/bin/n8code-history'
+  check "backup helper" 'test -x /usr/local/bin/n8code-backup'
+  # Desktop and Android are bundles, so the base image must NOT carry them.
+  check "desktop is not baked" '! command -v Xvnc'
+  check "android is not baked" 'test ! -d /opt/android-sdk'
+  check "no bake leftovers" 'test ! -e /root/.local/share/pipx'
+  if [ "$failures" -ne 0 ]; then
+    die "Verification failed with ${failures} problem(s); not publishing."
+  fi
+  log "Verification passed"
+}
+
+if [ "${1:-}" = "--verify-only" ]; then
+  [ -n "${2:-}" ] || die "usage: build-image.sh --verify-only <container>"
+  verify_image "$2"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Base image
+# ---------------------------------------------------------------------------
+log "Removing any previous build container"
+incus delete --force "$BUILD_NAME" >/dev/null 2>&1 || true
+
+log "Launching ${BASE_IMAGE} as ${BUILD_NAME} with profile ${PROFILE}"
+incus launch "$BASE_IMAGE" "$BUILD_NAME" -p "$PROFILE" -p default --quiet
+
+log "Waiting for the container"
+for _ in $(seq 1 180); do
+  if inside true >/dev/null 2>&1; then break; fi
+  sleep 2
+done
+inside true >/dev/null 2>&1 || die "The build container did not start"
+
+inside bash -lc 'cloud-init status --wait >/dev/null 2>&1 || true; mkdir -p /run/lock'
+inside bash -lc 'export DEBIAN_FRONTEND=noninteractive; apt-get update'
+
+# ---------------------------------------------------------------------------
+# Base packages, Node, Python, Docker, CRIU
+# ---------------------------------------------------------------------------
+log "Installing base packages"
+inside bash -lc '
+set -e
+export DEBIAN_FRONTEND=noninteractive
+printf "Acquire::Retries \"10\";\n" > /etc/apt/apt.conf.d/99n8code-retries
+apt-get install -y --no-install-recommends \
+  git curl wget unzip zip jq ca-certificates gnupg lsb-release \
+  python3 python3-venv python3-pip pipx \
+  ripgrep fd-find htop tmux zsh restic sshpass \
+  util-linux iptables iproute2 openssh-server sudo \
+  build-essential
+'
+
+log "Installing Node 22 and pnpm"
+inside bash -lc '
+set -e
+export DEBIAN_FRONTEND=noninteractive
+curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+apt-get install -y nodejs
+npm install -g pnpm >/dev/null
+corepack enable || true
+'
+
+log "Installing Docker and CRIU"
+inside bash -lc '
+set -e
+export DEBIAN_FRONTEND=noninteractive
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+printf "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable\n" \
+  > /etc/apt/sources.list.d/docker.list
+apt-get update
+apt-get install -y docker-ce=5:27.5.1-1~ubuntu.24.04~noble \
+  docker-ce-cli=5:27.5.1-1~ubuntu.24.04~noble \
+  docker-ce-rootless-extras=5:27.5.1-1~ubuntu.24.04~noble \
+  containerd.io=1.7.27-1 docker-buildx-plugin docker-compose-plugin
+apt-mark hold docker-ce docker-ce-cli docker-ce-rootless-extras containerd.io || true
+printf "{\n  \"experimental\": true\n}\n" > /etc/docker/daemon.json
+systemctl enable docker >/dev/null 2>&1 || true
+if ! apt-get install -y criu >/dev/null 2>&1; then
+  apt-get install -y software-properties-common
+  add-apt-repository -y ppa:criu/ppa
+  apt-get update
+  apt-get install -y criu
+fi
+mkdir -p /etc/criu
+touch /etc/criu/runc.conf
+grep -qx unprivileged /etc/criu/runc.conf || echo unprivileged >> /etc/criu/runc.conf
+'
+
+# ---------------------------------------------------------------------------
+# Workspace user and profile
+# ---------------------------------------------------------------------------
+log "Creating the workspace user"
+inside bash -lc '
+set -e
+if ! id -u dev >/dev/null 2>&1; then useradd -m -s /bin/bash -G sudo,docker dev; fi
+usermod -aG sudo,docker dev
+echo "dev ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-n8code
+chmod 0440 /etc/sudoers.d/90-n8code
+mkdir -p /home/dev/workspace /home/dev/.vnc /home/dev/.config
+chown -R dev:dev /home/dev
+'
+
+log "Installing mise and uv for the dev user"
+inside bash -lc '
+runuser -u dev -- env HOME=/home/dev bash -lc "curl -fsSL https://mise.run | sh" >/dev/null 2>&1 || true
+runuser -u dev -- env HOME=/home/dev bash -lc "curl -LsSf https://astral.sh/uv/install.sh | sh" >/dev/null 2>&1 || true
+'
+inside bash -lc '
+grep -qx "mise activate" /home/dev/.bashrc 2>/dev/null || true
+cat > /etc/profile.d/90-n8code-tools.sh <<"PROFILE"
+export PATH="/home/dev/.local/bin:$PATH"
+PROFILE
+chmod 0644 /etc/profile.d/90-n8code-tools.sh
+'
+
+# ---------------------------------------------------------------------------
+# Push the workspace runtime from this repository
+# ---------------------------------------------------------------------------
+log "Pushing the workspace runtime"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+[ -d "$REPO_ROOT/workspace" ] || die "workspace/ is missing next to scripts/"
+
+push "$REPO_ROOT/scripts/workspace-inplace.sh" /tmp/workspace-inplace.sh
+push "$REPO_ROOT/workspace/agent/n8code-history.mjs" /tmp/n8code-history
+push "$REPO_ROOT/workspace/backup/n8code-backup" /tmp/n8code-backup
+push "$REPO_ROOT/workspace/deploy/n8code-deploy" /tmp/n8code-deploy
+push "$REPO_ROOT/workspace/agent/agent.mjs" /tmp/n8code-agent
+push "$REPO_ROOT/scripts/workspace-android-bake.sh" /tmp/n8code-android-bake
+push "$REPO_ROOT/scripts/workspace-bundles.sh" /tmp/n8code-bundles
+
+inside install -m 0755 /tmp/n8code-history /usr/local/bin/n8code-history
+inside install -m 0755 /tmp/n8code-backup /usr/local/bin/n8code-backup
+inside install -m 0755 /tmp/n8code-deploy /usr/local/bin/n8code-deploy
+inside install -m 0755 /tmp/n8code-agent /usr/local/bin/n8code-agent
+inside install -m 0755 /tmp/n8code-android-bake /usr/local/bin/n8code-android-bake
+inside install -m 0755 /tmp/n8code-bundles /usr/local/bin/n8code-bundles
+
+log "Applying the workspace profile"
+inside bash /tmp/workspace-inplace.sh
+
+# ---------------------------------------------------------------------------
+# Clean up before publish
+# ---------------------------------------------------------------------------
+log "Cleaning build leftovers"
+inside bash -lc '
+set -e
+rm -rf /root/.local/share/pipx /home/dev/.cache /var/cache/apt/archives/*.deb
+rm -rf /home/dev/.n8code/history
+apt-get clean
+systemctl stop n8code-history.service 2>/dev/null || true
+find /var/log -type f -exec truncate -s 0 {} \; 2>/dev/null || true
+rm -f /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend
+# Never truncate the dpkg database: it is what keeps apt working.
+'
+
+# ---------------------------------------------------------------------------
+# Verify, publish, export
+# ---------------------------------------------------------------------------
+verify_image "$BUILD_NAME"
+
+log "Stopping the build container"
+incus stop "$BUILD_NAME" --force >/dev/null
+
+log "Publishing as ${ALIAS}"
+incus publish "$BUILD_NAME" --alias "$ALIAS" --reuse --expire 2099-01-01T00:00:00Z
+incus image show "$ALIAS" | sed 's/^expires_at:.*/expires_at: 2099-01-01T00:00:00Z/' \
+  | incus image edit "$ALIAS" >/dev/null 2>&1 || true
+
+log "Deleting the build container"
+incus delete --force "$BUILD_NAME" >/dev/null 2>&1 || true
+
+mkdir -p "$(dirname "$EXPORT_PATH")"
+log "Exporting to ${EXPORT_PATH}"
+incus image export "$ALIAS" "${EXPORT_PATH%.tar.gz}" --quiet
+sha256sum "${EXPORT_PATH}" | awk '{print "sha256 " $1}'
+ls -l "${EXPORT_PATH}"
+incus image list "$ALIAS" --format csv -c l,f,s
+log "Done. Publish: aws s3 cp ${EXPORT_PATH} s3://n8code-get/downloads/n8code.tar.gz"
