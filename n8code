@@ -365,15 +365,19 @@ run_update() {
   curl -fL --retry 3 --connect-timeout 20 -o "$installer_path" "$installer_url" \
     || fail_update "Could not download the host installer"
   chmod 0755 "$installer_path"
+  local image_args=()
+  if [ "$has_image" = "1" ]; then
+    image_args=(--image-version "$version" --image-fingerprint "$fingerprint"
+      --image-sha256 "$sha" --image-url "$url")
+  else
+    image_args=(--no-image)
+  fi
   bash "$installer_path" --update --yes \
     --ssh-pubkey-file "$key_file" \
     --ssh-user "$ssh_user" \
     --image-name "$image_name" \
     --profile "$profile_name" \
-    --image-version "$version" \
-    --image-fingerprint "$fingerprint" \
-    --image-sha256 "$sha" \
-    --image-url "$url" \
+    "${image_args[@]}" \
     "${site_args[@]}" \
     --control-plane "$control_plane" \
     || { rm -f "$installer_path"; fail_update "Host installer failed"; }
