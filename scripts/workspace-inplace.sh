@@ -190,7 +190,7 @@ fi
 # ---------------------------------------------------------------------------
 # Session launcher: start KasmVNC
 # ---------------------------------------------------------------------------
-cat > /usr/local/bin/n8code-session <<'N8CODE_SESSION'
+cat > /usr/local/bin/n8code-session <<'N8CODE_EMBED_1'
 #!/usr/bin/env bash
 # N8code desktop session launcher.
 #
@@ -200,7 +200,8 @@ cat > /usr/local/bin/n8code-session <<'N8CODE_SESSION'
 #   n8code-session status
 #
 # KasmVNC is the only desktop transport. `start` is idempotent and any legacy
-# argument is ignored so an older desktop build still starts the one desktop.
+# argument (for example `start novnc`) is ignored so an older desktop build can
+# still start the one supported desktop.
 set -uo pipefail
 
 ALL_UNITS=(
@@ -249,6 +250,7 @@ start_kasmvnc() {
     systemctl --no-pager --lines=20 status n8code-kasmvnc 2>/dev/null || true
     return 1
   fi
+  # Keep xfdesktop alive after XFCE session-manager restarts/resizes.
   systemctl start n8code-xfdesktop 2>/dev/null || true
   start_opencode
   return 0
@@ -259,7 +261,9 @@ case "${1:-}" in
     start_kasmvnc || exit 1
     ;;
   stop)
-    systemctl stop "${ALL_UNITS[@]}" 2>/dev/null || true
+    for unit in "${ALL_UNITS[@]}"; do
+      systemctl stop "$unit" 2>/dev/null || true
+    done
     ;;
   status)
     systemctl --no-pager --lines=0 status "${ALL_UNITS[@]}" || true
@@ -268,18 +272,19 @@ case "${1:-}" in
     usage
     ;;
 esac
-N8CODE_SESSION
+N8CODE_EMBED_1
 chmod 0755 /usr/local/bin/n8code-session
 
 # ---------------------------------------------------------------------------
 # KasmVNC: HTTP inside the SSH tunnel, private-container bind, configurable
 # geometry. TLS was the reason the Electron webview showed a certificate error.
 # ---------------------------------------------------------------------------
-cat > /etc/kasmvnc/kasmvnc.yaml <<'N8CODE_KASMVNC_YAML'
+install -d -m 0755 /etc/kasmvnc
+cat > /etc/kasmvnc/kasmvnc.yaml <<'N8CODE_EMBED_2'
 network:
   protocol: http
-  # The container network is private (Incus bridge); the host reaches this
-  # port through the SSH tunnel. Loopback would make the tunnel fail.
+  # The container's network is private (Incus bridge); the host reaches this
+  # port through the SSH tunnel. Binding loopback would make the tunnel fail.
   interface: 0.0.0.0
   websocket_port: 6080
   ssl:
@@ -293,15 +298,17 @@ desktop:
     height: 1080
   allow_resize: true
   pixel_depth: 24
-N8CODE_KASMVNC_YAML
+N8CODE_EMBED_2
 
-cat > /usr/local/bin/n8code-kasmvnc <<'N8CODE_KASMVNC'
+cat > /usr/local/bin/n8code-kasmvnc <<'N8CODE_EMBED_3'
 #!/bin/bash
 set -u
 export HOME=/home/dev
 export DISPLAY=:1
 
-# Per-workspace display geometry, written by the control plane at start.
+# Per-workspace display geometry. The control plane writes
+# /etc/n8code/desktop.conf when the desktop starts; the default stays
+# 1920x1080 so older images and manual starts keep working.
 GEOMETRY="${N8CODE_DESKTOP_GEOMETRY:-1920x1080}"
 if [ -r /etc/n8code/desktop.conf ]; then
   CONFIGURED=$(sed -n 's/^N8CODE_DESKTOP_GEOMETRY=//p' /etc/n8code/desktop.conf | head -1)
@@ -314,7 +321,13 @@ case "$GEOMETRY" in
   *) GEOMETRY="1920x1080" ;;
 esac
 
+# Bind the private container interface, not loopback: the host's SSH tunnel
+# connects to the container IP, and KasmVNC's own web server lives on this port.
 INTERFACE="${N8CODE_KASMVNC_INTERFACE:-0.0.0.0}"
+
+# KasmVNC reads /etc/kasmvnc/kasmvnc.yaml for the rest of the settings.
+# -fg keeps the process in the foreground so systemd can supervise it.
+# -select-de XFCE and -xstartup skip the interactive desktop prompt.
 args=(
   -fg
   -geometry "$GEOMETRY"
@@ -325,7 +338,7 @@ args=(
   -interface "$INTERFACE"
 )
 exec /usr/bin/kasmvncserver :1 "${args[@]}"
-N8CODE_KASMVNC
+N8CODE_EMBED_3
 chmod 0755 /usr/local/bin/n8code-kasmvnc
 
 mkdir -p /etc/n8code
@@ -467,8 +480,14 @@ fi
 # xfdesktop keeper: the wallpaper/desktop-icons process can exit when KasmVNC
 # resizes the X screen; XFCE does not always restart it.
 # ---------------------------------------------------------------------------
-cat > /usr/local/bin/n8code-xfdesktop <<'N8CODE_XFDESKTOP'
+cat > /usr/local/bin/n8code-xfdesktop <<'N8CODE_EMBED_1'
 #!/bin/bash
+# Keep the XFCE desktop manager alive.
+#
+# KasmVNC starts XFCE through xstartup. xfdesktop (the wallpaper/desktop icons
+# process) can exit when the X screen is resized or when the session manager
+# restarts; XFCE does not always restart it. This keeper starts it again and
+# leaves the XFCE-session copy alone when it is already running.
 set -u
 export HOME=/home/dev
 export DISPLAY=:1
@@ -490,12 +509,12 @@ while true; do
   fi
   sleep 5
 done
-N8CODE_XFDESKTOP
+N8CODE_EMBED_1
 chmod 0755 /usr/local/bin/n8code-xfdesktop
 # ---------------------------------------------------------------------------
 # systemd units: no artificial task cap, keeper enabled on demand
 # ---------------------------------------------------------------------------
-cat > /etc/systemd/system/n8code-kasmvnc.service <<'N8CODE_KASMVNC_UNIT'
+cat > /etc/systemd/system/n8code-kasmvnc.service <<'N8CODE_EMBED_1'
 [Unit]
 Description=N8code KasmVNC desktop (XFCE)
 After=network.target
@@ -508,13 +527,15 @@ Environment=DISPLAY=:1
 ExecStart=/usr/local/bin/n8code-kasmvnc
 Restart=always
 RestartSec=3
+# The whole XFCE session runs inside this unit. systemd's 15% default is 153
+# tasks on a 1024-pid container, which breaks browsers and extra transports.
 TasksMax=infinity
 
 [Install]
 WantedBy=multi-user.target
-N8CODE_KASMVNC_UNIT
+N8CODE_EMBED_1
 
-cat > /etc/systemd/system/n8code-xfdesktop.service <<'N8CODE_XFDESKTOP_UNIT'
+cat > /etc/systemd/system/n8code-xfdesktop.service <<'N8CODE_EMBED_2'
 [Unit]
 Description=N8code XFCE desktop keeper (xfdesktop)
 After=n8code-kasmvnc.service
@@ -532,9 +553,9 @@ TasksMax=infinity
 
 [Install]
 WantedBy=multi-user.target
-N8CODE_XFDESKTOP_UNIT
+N8CODE_EMBED_2
 
-cat > /etc/systemd/system/n8code-opencode.service <<'N8CODE_OPENCODE_UNIT'
+cat > /etc/systemd/system/n8code-opencode.service <<'N8CODE_EMBED_3'
 [Unit]
 Description=N8code OpenCode API/TUI backend
 After=network.target
@@ -544,6 +565,8 @@ Type=simple
 User=dev
 Environment=HOME=/home/dev
 WorkingDirectory=/home/dev/workspace
+# OpenCode installs on first use, so exiting cleanly when it is absent avoids a
+# restart loop. The unit starts normally once the Agent tab installs the CLI.
 ExecStart=/bin/bash -lc 'command -v opencode >/dev/null 2>&1 || exit 0; exec opencode serve --hostname 127.0.0.1 --port 4096'
 Restart=on-failure
 RestartSec=5
@@ -551,9 +574,9 @@ TasksMax=infinity
 
 [Install]
 WantedBy=multi-user.target
-N8CODE_OPENCODE_UNIT
+N8CODE_EMBED_3
 
-cat > /etc/systemd/system/n8code-history.service <<'N8CODE_HISTORY_UNIT'
+cat > /etc/systemd/system/n8code-history.service <<'N8CODE_EMBED_4'
 [Unit]
 Description=N8code local file history watcher
 After=network.target
@@ -574,7 +597,7 @@ StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
-N8CODE_HISTORY_UNIT
+N8CODE_EMBED_4
 
 # The history helper is uploaded by the control plane (or baked into the
 # image). Only enable the watcher when the binary is actually present.
@@ -627,7 +650,7 @@ fi
 # ---------------------------------------------------------------------------
 install -d -m 0700 -o dev -g dev /home/dev/.config/xfce4/xfconf/xfce-perchannel-xml 2>/dev/null || true
 if [ ! -f /home/dev/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml ]; then
-  cat > /home/dev/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml <<'N8CODE_DESKTOP_XML'
+cat > /home/dev/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml <<'N8CODE_EMBED_1'
 <?xml version="1.0" encoding="UTF-8"?>
 
 <channel name="xfce4-desktop" version="1.0">
@@ -658,7 +681,7 @@ if [ ! -f /home/dev/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml ]
     </property>
   </property>
 </channel>
-N8CODE_DESKTOP_XML
+N8CODE_EMBED_1
   chown dev:dev /home/dev/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml 2>/dev/null || true
 fi
 # light-locker locks the screen when the KasmVNC client disconnects and adds a

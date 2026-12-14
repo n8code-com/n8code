@@ -1,86 +1,13 @@
 # ---------------------------------------------------------------------------
 # systemd units: no artificial task cap, keeper enabled on demand
 # ---------------------------------------------------------------------------
-cat > /etc/systemd/system/n8code-kasmvnc.service <<'N8CODE_KASMVNC_UNIT'
-[Unit]
-Description=N8code KasmVNC desktop (XFCE)
-After=network.target
+#@embed workspace/systemd/n8code-kasmvnc.service /etc/systemd/system/n8code-kasmvnc.service
 
-[Service]
-Type=simple
-User=dev
-Environment=HOME=/home/dev
-Environment=DISPLAY=:1
-ExecStart=/usr/local/bin/n8code-kasmvnc
-Restart=always
-RestartSec=3
-TasksMax=infinity
+#@embed workspace/systemd/n8code-xfdesktop.service /etc/systemd/system/n8code-xfdesktop.service
 
-[Install]
-WantedBy=multi-user.target
-N8CODE_KASMVNC_UNIT
+#@embed workspace/systemd/n8code-opencode.service /etc/systemd/system/n8code-opencode.service
 
-cat > /etc/systemd/system/n8code-xfdesktop.service <<'N8CODE_XFDESKTOP_UNIT'
-[Unit]
-Description=N8code XFCE desktop keeper (xfdesktop)
-After=n8code-kasmvnc.service
-Wants=n8code-kasmvnc.service
-
-[Service]
-Type=simple
-User=dev
-Environment=HOME=/home/dev
-Environment=DISPLAY=:1
-ExecStart=/usr/local/bin/n8code-xfdesktop
-Restart=always
-RestartSec=3
-TasksMax=infinity
-
-[Install]
-WantedBy=multi-user.target
-N8CODE_XFDESKTOP_UNIT
-
-cat > /etc/systemd/system/n8code-opencode.service <<'N8CODE_OPENCODE_UNIT'
-[Unit]
-Description=N8code OpenCode API/TUI backend
-After=network.target
-
-[Service]
-Type=simple
-User=dev
-Environment=HOME=/home/dev
-WorkingDirectory=/home/dev/workspace
-ExecStart=/bin/bash -lc 'command -v opencode >/dev/null 2>&1 || exit 0; exec opencode serve --hostname 127.0.0.1 --port 4096'
-Restart=on-failure
-RestartSec=5
-TasksMax=infinity
-
-[Install]
-WantedBy=multi-user.target
-N8CODE_OPENCODE_UNIT
-
-cat > /etc/systemd/system/n8code-history.service <<'N8CODE_HISTORY_UNIT'
-[Unit]
-Description=N8code local file history watcher
-After=network.target
-
-[Service]
-Type=simple
-User=dev
-Environment=HOME=/home/dev
-ExecStart=/usr/local/bin/n8code-history watch
-Restart=always
-RestartSec=5
-Nice=10
-IOSchedulingClass=best-effort
-IOSchedulingPriority=7
-TasksMax=64
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=multi-user.target
-N8CODE_HISTORY_UNIT
+#@embed workspace/systemd/n8code-history.service /etc/systemd/system/n8code-history.service
 
 # The history helper is uploaded by the control plane (or baked into the
 # image). Only enable the watcher when the binary is actually present.

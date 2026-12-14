@@ -22,6 +22,35 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Copy one source module into an artifact. A line of the form
+#
+#   #@embed workspace/config/x.sh /target/path
+#
+# is expanded into a quoted heredoc that writes the repository file to that
+# path inside the container. That keeps one source of truth for the desktop
+# helpers and systemd units while the published profile stays a single file.
+append_module() {
+  local file="$1" tmp="$2" line source target delimiter
+  local counter=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ "$line" =~ ^[[:space:]]*#@embed[[:space:]]+([^[:space:]]+)[[:space:]]+([^[:space:]]+)[[:space:]]*$ ]]; then
+      source="${BASH_REMATCH[1]}"
+      target="${BASH_REMATCH[2]}"
+      [ -f "${ROOT}/${source}" ] || { echo "missing embedded file: ${source}" >&2; exit 1; }
+      counter=$((counter + 1))
+      delimiter="N8CODE_EMBED_${counter}"
+      printf "cat > %s <<'%s'\n" "$target" "$delimiter" >>"$tmp"
+      cat "${ROOT}/${source}" >>"$tmp"
+      if [ -s "$tmp" ] && [ "$(tail -c 1 "$tmp" | wc -l)" -eq 0 ]; then
+        printf '\n' >>"$tmp"
+      fi
+      printf '%s\n' "$delimiter" >>"$tmp"
+    else
+      printf '%s\n' "$line" >>"$tmp"
+    fi
+  done <"${ROOT}/${file}"
+}
+
 build() {
   local out="$1"
   shift
@@ -30,7 +59,7 @@ build() {
   local file
   for file in "$@"; do
     [ -f "${ROOT}/${file}" ] || { echo "missing source module: ${file}" >&2; exit 1; }
-    cat "${ROOT}/${file}" >>"$tmp"
+    append_module "$file" "$tmp"
     # Guarantee a newline between modules.
     if [ -s "$tmp" ] && [ "$(tail -c 1 "$tmp" | wc -l)" -eq 0 ]; then
       printf '\n' >>"$tmp"
@@ -47,59 +76,59 @@ build() {
 }
 
 build install-host.sh \
-  src/install-host/00-preamble.sh \
-  src/install-host/10-distro.sh \
-  src/install-host/20-packages.sh \
-  src/install-host/30-pool.sh \
-  src/install-host/40-profile.sh \
-  src/install-host/50-image.sh \
-  src/install-host/60-site.sh \
-  src/install-host/70-host-user.sh
+  src/install-host/preamble.sh \
+  src/install-host/distro.sh \
+  src/install-host/packages.sh \
+  src/install-host/pool.sh \
+  src/install-host/profile.sh \
+  src/install-host/image.sh \
+  src/install-host/site.sh \
+  src/install-host/host-user.sh
 
 build n8code \
-  src/n8code/00-preamble.sh \
-  src/n8code/10-update.sh \
-  src/n8code/20-uninstall.sh \
-  src/n8code/30-enable-updates.sh \
-  src/n8code/40-install.sh
+  src/n8code/preamble.sh \
+  src/n8code/update.sh \
+  src/n8code/uninstall.sh \
+  src/n8code/enable-updates.sh \
+  src/n8code/install.sh
 
 build scripts/workspace-inplace.sh \
-  src/workspace-profile/00-preamble.sh \
+  src/workspace-profile/preamble.sh \
   src/shared/workspace-helpers.sh \
-  src/workspace-profile/10-metadata.sh \
-  src/workspace-profile/20-runtimes.sh \
-  src/workspace-profile/30-session.sh \
-  src/workspace-profile/35-terminal.sh \
-  src/workspace-profile/40-xfdesktop.sh \
-  src/workspace-profile/45-units.sh \
-  src/workspace-profile/50-wallpaper.sh \
-  src/workspace-profile/55-cleanup-legacy.sh \
-  src/workspace-profile/60-journald.sh \
-  src/workspace-profile/65-desktop-extras.sh \
-  src/workspace-profile/70-browser.sh \
-  src/workspace-profile/75-services.sh \
-  src/workspace-profile/80-restart.sh \
-  src/workspace-profile/85-devtools.sh \
-  src/workspace-profile/90-footer.sh
+  src/workspace-profile/metadata.sh \
+  src/workspace-profile/runtimes.sh \
+  src/workspace-profile/session.sh \
+  src/workspace-profile/terminal.sh \
+  src/workspace-profile/xfdesktop.sh \
+  src/workspace-profile/units.sh \
+  src/workspace-profile/wallpaper.sh \
+  src/workspace-profile/cleanup-legacy.sh \
+  src/workspace-profile/journald.sh \
+  src/workspace-profile/desktop-extras.sh \
+  src/workspace-profile/browser.sh \
+  src/workspace-profile/services.sh \
+  src/workspace-profile/restart.sh \
+  src/workspace-profile/devtools.sh \
+  src/workspace-profile/footer.sh
 
 build scripts/workspace-bundles.sh \
-  src/workspace-bundles/00-preamble.sh \
+  src/workspace-bundles/preamble.sh \
   src/shared/workspace-helpers.sh \
-  src/workspace-bundles/10-core.sh \
-  src/workspace-bundles/20-php.sh \
-  src/workspace-bundles/30-desktop.sh \
-  src/workspace-bundles/40-browsers.sh \
-  src/workspace-bundles/50-runner.sh
+  src/workspace-bundles/core.sh \
+  src/workspace-bundles/php.sh \
+  src/workspace-bundles/desktop.sh \
+  src/workspace-bundles/browsers.sh \
+  src/workspace-bundles/runner.sh
 
 build workspace/agent/n8code-history.mjs \
-  src/n8code-history/00-header.mjs \
-  src/n8code-history/10-util.mjs \
-  src/n8code-history/20-config.mjs \
-  src/n8code-history/30-store.mjs \
-  src/n8code-history/40-diff.mjs \
-  src/n8code-history/50-commands.mjs \
-  src/n8code-history/60-watch.mjs \
-  src/n8code-history/70-main.mjs
+  src/n8code-history/header.mjs \
+  src/n8code-history/util.mjs \
+  src/n8code-history/config.mjs \
+  src/n8code-history/store.mjs \
+  src/n8code-history/diff.mjs \
+  src/n8code-history/commands.mjs \
+  src/n8code-history/watch.mjs \
+  src/n8code-history/main.mjs
 
 if [ "$CHECK" = "1" ]; then
   echo "engine artifacts are up to date"
