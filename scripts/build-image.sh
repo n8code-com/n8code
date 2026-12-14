@@ -241,7 +241,7 @@ log "Cleaning build leftovers"
 inside bash -lc '
 set -e
 rm -rf /root/.local/share/pipx /home/dev/.cache
-# Keep /var/cache/apt/archives: it is the host's shared .deb cache.
+# Keep /var/cache/apt/archives; it is the shared .deb cache on this host.
 rm -rf /home/dev/.n8code/history
 rm -rf /var/lib/apt/lists/* /tmp/*.deb
 systemctl stop n8code-history.service 2>/dev/null || true
