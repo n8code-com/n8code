@@ -131,7 +131,9 @@ fetch_engine() {
   fi
   chmod 0755 "$ENGINE_DIR/n8code" "$ENGINE_DIR/install-host.sh" 2>/dev/null || true
   find "$ENGINE_DIR/scripts" -name "*.sh" -exec chmod 0755 {} + 2>/dev/null || true
-  ENGINE_VERSION="$(git -C "$ENGINE_DIR" rev-parse HEAD 2>/dev/null || true)"
+  ENGINE_VERSION="$(jq -r '.version // empty' "$ENGINE_DIR/version.json" 2>/dev/null || true)"
+  IMAGE_VERSION_REPO="$(jq -r '.image // empty' "$ENGINE_DIR/version.json" 2>/dev/null || true)"
+  [ -n "$ENGINE_VERSION" ] || ENGINE_VERSION="$(git -C "$ENGINE_DIR" rev-parse --short HEAD 2>/dev/null || true)"
   log "Engine ${ENGINE_VERSION:0:12} ready at ${ENGINE_DIR}"
 }
 
@@ -199,19 +201,27 @@ run_update() {
 
   stage_event runtime "Fetching the public engine"
   fetch_engine
-  local version="$ENGINE_VERSION"
+  local version="$IMAGE_VERSION_REPO"
   local fingerprint=""
-  stage_event build "Rebuilding the workspace image from official sources"
-  local build_log="/var/lib/n8code/image-build.log"
-  mkdir -p /var/lib/n8code
-  if ! N8CODE_IMAGE_ALIAS="$image_name" N8CODE_EXPORT_PATH=""        bash "${ENGINE_DIR}/scripts/build-image.sh" >"$build_log" 2>&1; then
-    tail -n 40 "$build_log" >&2 || true
-    fail_update "Image build failed; see ${build_log}"
+  local host_image_version="${N8CODE_IMAGE_VERSION:-}"
+  local image_alias_present=0
+  incus image alias list --format csv | cut -d, -f1 | grep -qx "$image_name" && image_alias_present=1
+  if [ "$image_alias_present" = "1" ] && [ -n "$IMAGE_VERSION_REPO" ]     && [ "$host_image_version" = "$IMAGE_VERSION_REPO" ]; then
+    stage_event build "Workspace image ${IMAGE_VERSION_REPO} is already built; skipping"
+    local image_changed=0
+  else
+    stage_event build "Rebuilding the workspace image ${IMAGE_VERSION_REPO:-from source}"
+    local build_log="/var/lib/n8code/image-build.log"
+    mkdir -p /var/lib/n8code
+    if ! N8CODE_IMAGE_ALIAS="$image_name" N8CODE_EXPORT_PATH="" N8CODE_IMAGE_VERSION="$IMAGE_VERSION_REPO"        bash "${ENGINE_DIR}/scripts/build-image.sh" >"$build_log" 2>&1; then
+      tail -n 40 "$build_log" >&2 || true
+      fail_update "Image build failed; see ${build_log}"
+    fi
+    local image_changed=1
   fi
   fingerprint="$(incus image alias list --format csv | awk -F, -v n="$image_name" '$1==n{print $2; exit}')"
   [ -n "$fingerprint" ] || fail_update "The image build did not publish ${image_name}"
-  local image_changed=1
-  stage_event build "Workspace image rebuilt (${fingerprint:0:12})"
+  stage_event build "Workspace image ${IMAGE_VERSION_REPO:-ready} (${fingerprint:0:12})"
 
 
   local key_file="/home/${ssh_user}/.ssh/authorized_keys"

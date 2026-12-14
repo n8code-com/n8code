@@ -45,7 +45,12 @@ UPDATE="${N8CODE_UPDATE:-0}"
 IMAGE_VERSION="${N8CODE_IMAGE_VERSION:-}"
 IMAGE_FINGERPRINT="${N8CODE_IMAGE_FINGERPRINT:-}"
 IMAGE_SHA256="${N8CODE_IMAGE_SHA256:-}"
-ENGINE_VERSION="$(git -C "$ENGINE_DIR" rev-parse HEAD 2>/dev/null || true)"
+# Human-readable release numbers from the public repository; no hashes.
+ENGINE_VERSION="$(jq -r '.version // empty' "$ENGINE_DIR/version.json" 2>/dev/null || true)"
+[ -n "$ENGINE_VERSION" ] || ENGINE_VERSION="$(git -C "$ENGINE_DIR" rev-parse --short HEAD 2>/dev/null || true)"
+if [ -z "${IMAGE_VERSION:-}" ]; then
+  IMAGE_VERSION="$(jq -r '.image // empty' "$ENGINE_DIR/version.json" 2>/dev/null || true)"
+fi
 # Host runtime without any golden image. The control plane can install the
 # workspace image later with `n8code update`, so a VPS can be prepared before a
 # verified image exists.
