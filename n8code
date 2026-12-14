@@ -494,16 +494,18 @@ run_uninstall() {
         incus profile delete "$profile" >/dev/null 2>&1 || warn "Could not delete profile ${profile}"
       fi
     done
+    # Custom volumes and snapshots left behind by a force delete. This must run
+    # before the pool is removed; afterwards the listing fails and `pipefail`
+    # would abort the whole uninstall.
+    incus storage volume list "$pool_name" --format csv -c n 2>/dev/null \
+      | while read -r volume; do
+          [ -n "$volume" ] && incus storage volume delete "$pool_name" "$volume" >/dev/null 2>&1 || true
+        done || true
     if incus storage list --format csv -c n | grep -qx "$pool_name"; then
       log "Deleting storage pool ${pool_name}"
       timeout 120 incus storage delete "$pool_name" >/dev/null 2>&1 \
         || warn "Could not delete storage pool ${pool_name}; it may still hold volumes"
     fi
-    # Custom volumes and snapshots left behind by a force delete.
-    incus storage volume list "$pool_name" --format csv -c n 2>/dev/null \
-      | while read -r volume; do
-          [ -n "$volume" ] && incus storage volume delete "$pool_name" "$volume" >/dev/null 2>&1 || true
-        done
   fi
 
   for unit in n8code-incus-forward.service n8code-incus-fast-loop.service; do
