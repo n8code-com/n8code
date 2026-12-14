@@ -115,6 +115,29 @@ run_status() {
   fi
 }
 
+# The public engine is a text-only archive: the CLI, the host installer, the
+# image build script, the workspace runtime and the version pins. The workspace
+# image itself is built here from official upstream packages, never downloaded.
+fetch_engine() {
+  install -d -m 0755 "$WORK_DIR"
+  local meta="/tmp/n8code-engine.json"
+  curl -fsSL --retry 3 --connect-timeout 20 "${ENGINE_META_URL}" -o "$meta"     || die "Could not read the engine metadata from ${ENGINE_META_URL}"
+  local version sha
+  version="$(jq -r '.version // empty' "$meta")"
+  sha="$(jq -r '.sha256 // empty' "$meta")"
+  [ -n "$sha" ] || die "The engine metadata has no sha256"
+  report runtime "Downloading the engine ${version:0:12}" 10
+  curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$ENGINE_ARCHIVE" "${ENGINE_URL}"     || die "Could not download the engine from ${ENGINE_URL}"
+  printf '%s  %s
+' "$sha" "$ENGINE_ARCHIVE" | sha256sum -c - >/dev/null 2>&1     || die "Engine checksum mismatch"
+  rm -rf "$ENGINE_DIR"
+  install -d -m 0755 "$ENGINE_DIR"
+  tar -xzf "$ENGINE_ARCHIVE" -C "$ENGINE_DIR"
+  cp "$meta" "$(dirname "$ENGINE_DIR")/engine.json"
+  ENGINE_VERSION="$version"
+  log "Engine ${version:0:12} ready at ${ENGINE_DIR}"
+}
+
 run_update() {
   local host_env
   host_env="$(find_host_env)"
@@ -690,28 +713,6 @@ download() {
   verify_sha "$sha" "$file"
 }
 
-# The public engine is a text-only archive: the CLI, the host installer, the
-# image build script, the workspace runtime and the version pins. The workspace
-# image itself is built here from official upstream packages, never downloaded.
-fetch_engine() {
-  install -d -m 0755 "$WORK_DIR"
-  local meta="/tmp/n8code-engine.json"
-  curl -fsSL --retry 3 --connect-timeout 20 "${ENGINE_META_URL}" -o "$meta"     || die "Could not read the engine metadata from ${ENGINE_META_URL}"
-  local version sha
-  version="$(jq -r '.version // empty' "$meta")"
-  sha="$(jq -r '.sha256 // empty' "$meta")"
-  [ -n "$sha" ] || die "The engine metadata has no sha256"
-  report runtime "Downloading the engine ${version:0:12}" 10
-  curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$ENGINE_ARCHIVE" "${ENGINE_URL}"     || die "Could not download the engine from ${ENGINE_URL}"
-  printf '%s  %s
-' "$sha" "$ENGINE_ARCHIVE" | sha256sum -c - >/dev/null 2>&1     || die "Engine checksum mismatch"
-  rm -rf "$ENGINE_DIR"
-  install -d -m 0755 "$ENGINE_DIR"
-  tar -xzf "$ENGINE_ARCHIVE" -C "$ENGINE_DIR"
-  cp "$meta" "$(dirname "$ENGINE_DIR")/engine.json"
-  ENGINE_VERSION="$version"
-  log "Engine ${version:0:12} ready at ${ENGINE_DIR}"
-}
 
 install -d -m 0755 "$WORK_DIR"
 report runtime "Downloading the engine" 10
