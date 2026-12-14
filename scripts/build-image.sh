@@ -94,7 +94,9 @@ log "Removing any previous build container"
 incus delete --force "$BUILD_NAME" >/dev/null 2>&1 || true
 
 log "Launching ${BASE_IMAGE} as ${BUILD_NAME} with profile ${PROFILE}"
-incus launch "$BASE_IMAGE" "$BUILD_NAME" -p "$PROFILE" -p default --quiet
+# Only the workspace profile: it already defines root and eth0, and pairing it
+# with `default` would duplicate both device names.
+incus launch "$BASE_IMAGE" "$BUILD_NAME" -p "$PROFILE" --quiet
 
 log "Waiting for the container"
 for _ in $(seq 1 180); do
