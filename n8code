@@ -19,8 +19,11 @@ CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.
 TOKEN=""
 SERVER_NAME=""
 ADMIN_CIDR=""
-KEY_PATH="/tmp/n8code-enroll.pub"
 WORK_DIR="/var/lib/n8code"
+PRIVATE_DIR="${WORK_DIR}/private"
+KEY_PATH="${PRIVATE_DIR}/enroll.pub"
+ENROLL_JSON="${PRIVATE_DIR}/enroll.json"
+COMPLETE_JSON="${PRIVATE_DIR}/complete.json"
 HOST_ENV="/etc/n8code/host.env"
 INSTALLER_URL="${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}"
 # The public repository is the source of truth: the host clones it and builds
@@ -82,12 +85,11 @@ EOF
 find_host_env() {
   local host_env="$HOST_ENV"
   if [ ! -f "$host_env" ]; then
-    # Pre-rename installs wrote the host configuration under their old product
-    # directory. Adopt the first host.env found under /etc instead of keeping a
-    # second hardcoded product name in the installer.
-    local legacy_env
-    legacy_env="$(find /etc -mindepth 2 -maxdepth 2 -name host.env -type f 2>/dev/null | head -1)"
-    [ -n "$legacy_env" ] && host_env="$legacy_env"
+    # Pre-rename installs wrote the host configuration under the old product
+    # directory. Look only at the known legacy path, never at arbitrary
+    # /etc/*/host.env files that belong to other software on the host.
+    local legacy_env="/etc/cloud9/host.env"
+    [ -f "$legacy_env" ] && host_env="$legacy_env"
   fi
   printf '%s\n' "$host_env"
 }
@@ -233,7 +235,10 @@ run_update() {
     stage_event build "Rebuilding the workspace image ${IMAGE_VERSION_REPO:-from source}"
     local build_log="/var/lib/n8code/image-build.log"
     mkdir -p /var/lib/n8code
-    if ! N8CODE_IMAGE_ALIAS="$image_name" N8CODE_EXPORT_PATH="" N8CODE_IMAGE_VERSION="$IMAGE_VERSION_REPO"        bash "${ENGINE_DIR}/scripts/build-image.sh" >"$build_log" 2>&1; then
+    : >"$build_log"
+    if ! N8CODE_IMAGE_ALIAS="$image_name" N8CODE_EXPORT_PATH="" \
+      N8CODE_IMAGE_VERSION="$IMAGE_VERSION_REPO" \
+      bash "${ENGINE_DIR}/scripts/build-image.sh" >"$build_log" 2>&1; then
       tail -n 40 "$build_log" >&2 || true
       fail_update "Image build failed; see ${build_log}"
     fi
@@ -331,16 +336,23 @@ run_uninstall() {
   local site_image="n8code-site" site_profile="n8code-site"
   if [ ! -f "$host_env" ]; then
     warn "No host.env found; assuming the default n8code names."
-  fi
-  if [ -f "$host_env" ]; then
-    image_name="$(grep -E '^N8CODE_IMAGE=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
-    profile_name="$(grep -E '^N8CODE_PROFILE=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
-    pool_name="$(grep -E '^N8CODE_POOL=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
-    pool_path="$(grep -E '^N8CODE_POOL_PATH=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
-    ssh_user="$(grep -E '^N8CODE_SSH_USER=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
-    edge_container="$(grep -E '^N8CODE_EDGE_CONTAINER=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
-    site_image="$(grep -E '^N8CODE_SITE_IMAGE=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
-    site_profile="$(grep -E '^N8CODE_SITE_PROFILE=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
+  else
+    # host.env is root-owned 0644; source it instead of parsing lines so
+    # quoted values written by the installer round-trip correctly.
+    local saved_image="${N8CODE_IMAGE:-}" saved_profile="${N8CODE_PROFILE:-}"
+    local saved_pool="${N8CODE_POOL:-}" saved_pool_path="${N8CODE_POOL_PATH:-}"
+    local saved_user="${N8CODE_SSH_USER:-}" saved_edge="${N8CODE_EDGE_CONTAINER:-}"
+    local saved_site_image="${N8CODE_SITE_IMAGE:-}" saved_site_profile="${N8CODE_SITE_PROFILE:-}"
+    # shellcheck disable=SC1090
+    . "$host_env"
+    image_name="${N8CODE_IMAGE:-$saved_image}"
+    profile_name="${N8CODE_PROFILE:-$saved_profile}"
+    pool_name="${N8CODE_POOL:-$saved_pool}"
+    pool_path="${N8CODE_POOL_PATH:-$saved_pool_path}"
+    ssh_user="${N8CODE_SSH_USER:-$saved_user}"
+    edge_container="${N8CODE_EDGE_CONTAINER:-$saved_edge}"
+    site_image="${N8CODE_SITE_IMAGE:-$saved_site_image}"
+    site_profile="${N8CODE_SITE_PROFILE:-$saved_site_profile}"
   fi
   image_name="${image_name:-n8code}"
   profile_name="${profile_name:-n8code-ws}"
@@ -353,19 +365,36 @@ run_uninstall() {
 
   command -v incus >/dev/null 2>&1 || warn "Incus is not installed; only host files are removed."
 
-  local containers=""
+  # Only remove containers n8code created: workspace (ws-*), site (site-*), the
+  # per-host edge, and legacy pre-rename containers. Never touch unrelated
+  # containers on the host, and never touch the control plane container
+  # (n8code-cp*) that can share the host with workspaces.
+  is_n8code_container() {
+    local name="$1"
+    case "$name" in
+      n8code-cp*) return 1 ;;
+      ws-*|site-*|cloud9-*) return 0 ;;
+      "$edge_container"|n8code-edge) return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+  local containers=()
+  local candidate
   if command -v incus >/dev/null 2>&1; then
-    containers="$(incus list --all-projects --format csv -c n 2>/dev/null | cut -d, -f1 | grep -v '^$' || true)"
+    while IFS= read -r candidate; do
+      [ -n "$candidate" ] || continue
+      is_n8code_container "$candidate" && containers+=("$candidate")
+    done < <(incus list --all-projects --format csv -c n 2>/dev/null | cut -d, -f1 || true)
   fi
-  if [ -n "$containers" ] && [ "$force" != "1" ]; then
-    warn "These containers still exist:"
-    printf '  %s\n' $containers >&2
+  if [ "${#containers[@]}" -gt 0 ] && [ "$force" != "1" ]; then
+    warn "These n8code containers still exist:"
+    printf '  %s\n' "${containers[@]}" >&2
     die "Delete them first, or re-run with --force to delete them with n8code."
   fi
 
   log "This host teardown will remove:"
   [ -f "$host_env" ] && echo "  host config      ${host_env}"
-  echo "  containers       ${containers:-none}"
+  echo "  containers       ${containers[*]:-none}"
   echo "  images           ${image_name}, ${site_image}, ${legacy_image_name}"
   echo "  profiles         ${profile_name}, ${site_profile}, cloud9-ws"
   echo "  storage pool     ${pool_name} (${pool_path})"
@@ -385,8 +414,9 @@ run_uninstall() {
     case "$answer" in y|Y|yes|YES) ;; *) die "Aborted." ;; esac
   fi
 
-  if [ -n "$containers" ] && command -v incus >/dev/null 2>&1; then
-    for name in $containers; do
+  if [ "${#containers[@]}" -gt 0 ] && command -v incus >/dev/null 2>&1; then
+    local name
+    for name in "${containers[@]}"; do
       log "Deleting container ${name}"
       incus delete --force "$name" >/dev/null 2>&1 || warn "Could not delete ${name}"
     done
@@ -440,13 +470,18 @@ run_uninstall() {
     systemctl reload fail2ban >/dev/null 2>&1 || true
   fi
 
+  # The host user name comes from host.env. It is only ever passed as an argv
+  # value here, never interpolated into a shell script.
+  if ! printf '%s' "$ssh_user" | grep -Eq '^[a-z_][a-z0-9_-]*$'; then
+    die "Refusing to remove an invalid host user name."
+  fi
   if [ "$detached" = "1" ]; then
     # Called by the control plane over SSH as the key-only host user. Removing
     # that user would kill the session that is watching this run, so schedule
     # the final step once the session is gone.
     log "Scheduling the final host-user removal"
     systemd-run --on-active=45 --unit=n8code-uninstall-final --collect \
-      /bin/bash -c "userdel -r ${ssh_user} 2>/dev/null || userdel ${ssh_user} 2>/dev/null || true" \
+      /bin/sh -c 'userdel -r "$1" 2>/dev/null || userdel "$1" 2>/dev/null || true' _ "$ssh_user" \
       >/dev/null 2>&1 \
       || warn "Could not schedule it; remove ${ssh_user} manually with: userdel -r ${ssh_user}"
   elif id -u "$ssh_user" >/dev/null 2>&1; then
@@ -500,20 +535,31 @@ run_enable_updates() {
     fi
   fi
   user="${user:-${SUDO_USER:-n8code}}"
+  printf '%s' "$user" | grep -Eq '^[a-z_][a-z0-9_-]*$' \
+    || die "Invalid host user name: ${user}"
   id -u "$user" >/dev/null 2>&1 || die "The host user ${user} does not exist."
   install -d -m 0755 /etc/sudoers.d
-  cat > /etc/sudoers.d/n8code-update <<EOF
+  # Without an explicit argument list sudoers allows ANY arguments after the
+  # command. List the exact update scopes the control plane calls and the one
+  # detached teardown command, validate the file before installing it, and
+  # install it atomically in the same directory (visudo checks the temp file in
+  # place, so a syntax error can never remove the working rule).
+  local temp_rule
+  temp_rule="$(mktemp /etc/sudoers.d/n8code-update.XXXXXX)"
+  cat >"$temp_rule" <<EOF
 # Managed by n8code: passwordless host updates and teardown for the key-only
 # host user. Both commands only run code the control plane publishes.
-${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update
-${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code uninstall
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope host
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope image
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code uninstall --force --yes --detached
 EOF
-  chmod 0440 /etc/sudoers.d/n8code-update
-  if ! visudo -cf /etc/sudoers.d/n8code-update >/dev/null 2>&1; then
-    rm -f /etc/sudoers.d/n8code-update
+  chmod 0440 "$temp_rule"
+  if ! visudo -cqf "$temp_rule" >/dev/null 2>&1; then
+    rm -f "$temp_rule"
     die "Invalid sudoers rule for ${user}"
   fi
+  mv -f "$temp_rule" /etc/sudoers.d/n8code-update
   log "n8code update is now passwordless for ${user}"
 }
 
@@ -553,14 +599,19 @@ CONTROL_PLANE="${CONTROL_PLANE%/}"
 FAILURE_REPORTED=0
 on_error() {
   local code=$?
+  rm -f "${KEY_PATH:-}" "${ENROLL_JSON:-}" "${COMPLETE_JSON:-}" 2>/dev/null || true
   if [ "$code" -ne 0 ] && [ -n "${TOKEN:-}" ] && [ "$FAILURE_REPORTED" = "0" ]; then
     FAILURE_REPORTED=1
     local message="Installer failed with exit ${code}"
-    curl -sS --max-time 10 -X POST "${CONTROL_PLANE}/api/fleet/enroll/fail" \
-      -H 'content-type: application/json' \
-      -H 'user-agent: n8code-installer' \
-      --data "{\"token\":\"${TOKEN}\",\"message\":\"${message}\"}" \
-      >/dev/null 2>&1 || true
+    local body
+    body="$(jq -cn --arg token "$TOKEN" --arg message "$message" \
+      '{token:$token,message:$message}' 2>/dev/null || true)"
+    if [ -n "$body" ]; then
+      curl -sS --max-time 10 -X POST "${CONTROL_PLANE}/api/fleet/enroll/fail" \
+        -H 'content-type: application/json' \
+        -H 'user-agent: n8code-installer' \
+        --data "$body" >/dev/null 2>&1 || true
+    fi
   fi
   exit "$code"
 }
@@ -620,7 +671,7 @@ ARCH="$(uname -m)"
 [ -n "$HOST_IP" ] || die "Could not determine the server's IP address. Pass --control-plane only after fixing networking."
 
 if [ "${DISK_FREE_GB:-0}" -lt 10 ] 2>/dev/null; then
-  warn "Only ${DISK_FREE_GB} GB free on /var. The image is about 4 GB and the workspace pool needs room."
+  warn "Only ${DISK_FREE_GB} GB free on /var. The workspace pool needs room for the image and project data."
 fi
 
 if [ "$ASSUME_YES" != "1" ] && [ -t 0 ]; then
@@ -628,7 +679,7 @@ if [ "$ASSUME_YES" != "1" ] && [ -t 0 ]; then
 
 This will:
   - install Incus and create the n8code host profile,
-  - download the current workspace image (about 4 GB),
+  - build the workspace image from official upstream packages,
   - create the key-only n8code SSH user,
   - enroll this server (${HOST_NAME} / ${HOST_IP}) in the fleet.
 
@@ -650,19 +701,21 @@ ENROLL_PAYLOAD="$(jq -n \
   --arg label "$SERVER_NAME" \
   '{token:$token,host:$host,hostname:$hostname,os:$os,arch:$arch,cpu:$cpu,memoryMb:$memoryMb,diskFreeGb:$diskFreeGb,adminCidr:$adminCidr,label:$label}')"
 
+install -d -m 0755 "$WORK_DIR"
+install -d -m 0700 "$PRIVATE_DIR"
 log "Claiming enrollment token"
-ENROLL_HTTP="$(curl -sS --max-time 60 -o /tmp/n8code-enroll.json -w '%{http_code}' \
+ENROLL_HTTP="$(curl -sS --max-time 60 -o "$ENROLL_JSON" -w '%{http_code}' \
   -X POST "${CONTROL_PLANE}/api/fleet/enroll" \
   -H 'content-type: application/json' \
   -H 'user-agent: n8code-installer' \
   --data "$ENROLL_PAYLOAD" || true)"
 if [ "$ENROLL_HTTP" != "200" ]; then
-  cat /tmp/n8code-enroll.json 2>/dev/null || true
+  cat "$ENROLL_JSON" 2>/dev/null || true
   die "Enrollment failed (HTTP ${ENROLL_HTTP:-unknown}). Create a fresh token in the n8code app."
 fi
 
 claim() {
-  jq -r ".claim.$1 // empty" /tmp/n8code-enroll.json
+  jq -r ".claim.$1 // empty" "$ENROLL_JSON"
 }
 
 NODE_ID="$(claim nodeId)"
@@ -676,36 +729,11 @@ LABEL="$(claim label)"
 # from the public engine repository as text files.
 log "Enrolled as ${LABEL} (${NODE_ID})"
 report claim "Enrolled ${LABEL}" 5
-report claim "Enrolled ${LABEL}" 5
 
-verify_sha() {
-  local expected="$1"
-  local file="$2"
-  [ -n "$expected" ] || { warn "No sha256 published for ${file}; continuing without verification."; return 0; }
-  printf '%s  %s\n' "$expected" "$file" | sha256sum -c -
-}
-
-download() {
-  local url="$1"
-  local file="$2"
-  local sha="$3"
-  if [ -f "$file" ] && [ -n "$sha" ] && verify_sha "$sha" "$file" >/dev/null 2>&1; then
-    log "Reusing verified ${file}"
-    return 0
-  fi
-  rm -f "$file"
-  log "Downloading ${url}"
-  curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 --progress-bar -o "$file" "$url"
-  verify_sha "$sha" "$file"
-}
-
-
-install -d -m 0755 "$WORK_DIR"
 report runtime "Downloading the engine" 10
 fetch_engine
 
-printf '%s
-' "$PUBLIC_KEY" >"$KEY_PATH"
+printf '%s\n' "$PUBLIC_KEY" >"$KEY_PATH"
 chmod 0600 "$KEY_PATH"
 
 INSTALL_ARGS=(--ssh-pubkey-file "$KEY_PATH" --ssh-user n8code --yes
@@ -732,22 +760,27 @@ COMPLETE_PAYLOAD="$(jq -n \
   --arg incusVersion "$INCUS_VERSION" \
   --arg imageFingerprint "$IMAGE_FINGERPRINT" \
   '{token:$token,host:$host,incusVersion:$incusVersion,imageFingerprint:$imageFingerprint}')"
-COMPLETE_HTTP="$(curl -sS --max-time 60 -o /tmp/n8code-complete.json -w '%{http_code}' \
+COMPLETE_HTTP="$(curl -sS --max-time 60 -o "$COMPLETE_JSON" -w '%{http_code}' \
   -X POST "${CONTROL_PLANE}/api/fleet/enroll/complete" \
   -H 'content-type: application/json' \
   -H 'user-agent: n8code-installer' \
   --data "$COMPLETE_PAYLOAD" || true)"
 if [ "$COMPLETE_HTTP" != "200" ]; then
-  cat /tmp/n8code-complete.json 2>/dev/null || true
+  cat "$COMPLETE_JSON" 2>/dev/null || true
   warn "The host is installed but the completion callback failed. The server will be retried by the control plane."
 fi
 
 if [ ! -x /usr/local/bin/n8code ]; then
-  curl -fsSL https://get.n8code.com/n8code -o /usr/local/bin/n8code 2>/dev/null || true
-  chmod 0755 /usr/local/bin/n8code 2>/dev/null || true
+  if [ -x "$ENGINE_DIR/n8code" ]; then
+    install -m 0755 "$ENGINE_DIR/n8code" /usr/local/bin/n8code
+  else
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --connect-timeout 20 \
+      https://get.n8code.com/n8code -o /usr/local/bin/n8code 2>/dev/null || true
+    chmod 0755 /usr/local/bin/n8code 2>/dev/null || true
+  fi
 fi
 
-rm -f "$KEY_PATH" /tmp/n8code-enroll.json /tmp/n8code-complete.json
+rm -f "$KEY_PATH" "$ENROLL_JSON" "$COMPLETE_JSON"
 report done "Server ready" 100
 
 cat <<EOF

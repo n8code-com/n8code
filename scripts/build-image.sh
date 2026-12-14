@@ -23,7 +23,15 @@ BUILD_NAME="${N8CODE_BUILD_NAME:-n8code-build}"
 ALIAS="${N8CODE_IMAGE_ALIAS:-n8code}"
 PROFILE="${N8CODE_BUILD_PROFILE:-n8code-ws}"
 POOL="${N8CODE_POOL:-fast}"
-EXPORT_PATH="${N8CODE_EXPORT_PATH:-/var/lib/n8code/n8code.tar.gz}"
+# Use `-` (not `:-`): an explicitly empty N8CODE_EXPORT_PATH means "do not
+# export". Host installs and `n8code update` pass empty and only need the
+# Incus alias, so no 4 GB tarball is written.
+EXPORT_PATH="${N8CODE_EXPORT_PATH-/var/lib/n8code/n8code.tar.gz}"
+SKIP_EXPORT=0
+if [ -z "$EXPORT_PATH" ] || [ "$EXPORT_PATH" = "none" ]; then
+  SKIP_EXPORT=1
+fi
+APT_CACHE_DIR="${N8CODE_APT_CACHE_DIR:-/var/cache/n8code/apt-archives}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 VERSIONS_FILE="${N8CODE_VERSIONS_FILE:-$REPO_ROOT/versions.json}"
@@ -126,7 +134,9 @@ done
 inside true >/dev/null 2>&1 || die "The build container did not start"
 
 inside bash -lc 'cloud-init status --wait >/dev/null 2>&1 || true; mkdir -p /run/lock'
-incus config device add "$BUILD_NAME" aptcache disk "source=${APT_CACHE_DIR}" path=/var/cache/apt/archives 2>/dev/null || true
+if [ -n "$APT_CACHE_DIR" ] && install -d -m 0755 "$APT_CACHE_DIR" 2>/dev/null; then
+  incus config device add "$BUILD_NAME" aptcache disk "source=${APT_CACHE_DIR}" path=/var/cache/apt/archives 2>/dev/null || true
+fi
 inside bash -lc 'export DEBIAN_FRONTEND=noninteractive; apt-get update'
 
 # ---------------------------------------------------------------------------
@@ -250,7 +260,7 @@ set -e
 rm -rf /root/.local/share/pipx /home/dev/.cache
 # Keep /var/cache/apt/archives; it is the shared .deb cache on this host.
 rm -rf /home/dev/.n8code/history
-rm -rf /var/lib/apt/lists/* /tmp/*.deb
+rm -rf /var/lib/apt/lists/* /tmp/* /tmp/.[!.]* /var/tmp/* 2>/dev/null || true
 systemctl stop n8code-history.service 2>/dev/null || true
 find /var/log -type f -exec truncate -s 0 {} \; 2>/dev/null || true
 rm -f /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend
@@ -273,6 +283,12 @@ incus image show "$ALIAS" | sed 's/^expires_at:.*/expires_at: 2099-01-01T00:00:0
 log "Deleting the build container"
 incus delete --force "$BUILD_NAME" >/dev/null 2>&1 || true
 
+if [ "$SKIP_EXPORT" = "1" ]; then
+  log "Skipping the image export (N8CODE_EXPORT_PATH is empty)"
+  incus image list "$ALIAS" --format csv -c l,f,s
+  log "Done."
+  exit 0
+fi
 mkdir -p "$(dirname "$EXPORT_PATH")"
 log "Exporting to ${EXPORT_PATH}"
 incus image export "$ALIAS" "${EXPORT_PATH%.tar.gz}" --quiet

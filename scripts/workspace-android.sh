@@ -60,9 +60,14 @@ mkdir -p "$STATE_DIR" "$LOG_DIR"
 log() { printf '%s\n' "$*" >&2; }
 
 json_escape() {
+  if command -v jq >/dev/null 2>&1; then
+    # jq -Rs produces a complete JSON string literal for every control char.
+    printf '%s' "${1:-}" | jq -Rs . | sed 's/^"//; s/"$//'
+    return
+  fi
   printf '%s' "${1:-}" |
     tr -d '\r' |
-    sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' |
+    sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' |
     tr '\n' ' '
 }
 

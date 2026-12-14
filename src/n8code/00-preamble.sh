@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# n8code hosted server installer.
+#
+# This is the script served by https://get.n8code.com. It claims a one-time
+# enrollment token, downloads the current golden image and the host installer,
+# provisions Incus, and reports the server back to the fleet.
+#
+# Usage:
+#   curl -fsSL https://get.n8code.com | sudo bash -s -- --enroll n8_...
+#
+# The token is created by the authenticated n8code app (Servers -> Add server).
+set -euo pipefail
+
+CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.sg.n8code.com}"
+# `api.n8code.com` was the pre-regional alias. Hosts enrolled before the split
+# still carry it in /etc/n8code/host.env; map it to the canonical Singapore API
+# so the next `n8code update` rewrites host.env and the alias can be removed.
+CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.com}"
+TOKEN=""
+SERVER_NAME=""
+ADMIN_CIDR=""
+WORK_DIR="/var/lib/n8code"
+PRIVATE_DIR="${WORK_DIR}/private"
+KEY_PATH="${PRIVATE_DIR}/enroll.pub"
+ENROLL_JSON="${PRIVATE_DIR}/enroll.json"
+COMPLETE_JSON="${PRIVATE_DIR}/complete.json"
+HOST_ENV="/etc/n8code/host.env"
+INSTALLER_URL="${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}"
+# The public repository is the source of truth: the host clones it and builds
+# the workspace image from its scripts.
+REPO_URL="${N8CODE_REPO_URL:-https://github.com/n8code-com/n8code}"
+ENGINE_DIR="${N8CODE_ENGINE_DIR:-/opt/n8code/engine}"
+ENGINE_VERSION=""
+
+log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
+warn() { printf '\n\033[1;33m[n8code]\033[0m %s\n' "$*" >&2; }
+die() { printf '\n\033[1;31m[n8code]\033[0m %s\n' "$*" >&2; exit 1; }
+
+# Report install progress to the control plane so the app's Add server dialog
+# renders the same download bar as the host update. The enrollment token is the
+# credential; a failed ping never stops the install.
+report() {
+  local stage="$1" message="${2:-}" percent="${3:-0}" done="${4:-0}" total="${5:-0}"
+  local speed="${6:-0}" eta="${7:-0}"
+  [ -n "${TOKEN:-}" ] || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  local body
+  body="$(jq -cn \
+    --arg token "$TOKEN" --arg stage "$stage" --arg message "$message" \
+    --argjson percent "${percent:-0}" --argjson done "${done:-0}" \
+    --argjson total "${total:-0}" --argjson speed "${speed:-0}" \
+    --argjson eta "${eta:-0}" \
+    '{token:$token,stage:$stage,message:$message,percent:$percent,bytesDone:$done,bytesTotal:$total,speedBps:$speed,etaSeconds:$eta}')" \
+    || return 0
+  curl -sS --max-time 8 -o /dev/null -X POST \
+    "${CONTROL_PLANE%/}/api/fleet/enroll/progress" \
+    -H 'content-type: application/json' \
+    -H 'user-agent: n8code-installer' \
+    --data "$body" >/dev/null 2>&1 || true
+}
+
+usage() {
+  cat <<'EOF'
+Usage:
+  n8code install --enroll TOKEN   Enroll and install this server
+  n8code update [--scope X]       Update the host, the image and/or the workspaces
+                                  X = host | image (default) | all
+  n8code uninstall                Remove everything n8code installed on this host
+  n8code enable-updates           Allow the key-only host user to run updates
+  n8code status                   Show the installed image/profile/user
+
+Install options:
+  --enroll TOKEN          One-time enrollment token from the n8code app.
+  --control-plane URL     API base URL (default https://api.sg.n8code.com).
+  --name NAME             Server label override.
+  --admin-cidr CIDR       Extra fail2ban allow-list CIDR.
+  --yes                   Skip the confirmation prompt.
+  -h, --help              Show this help.
+
+One-line install:
+  curl -fsSL https://get.n8code.com | sudo bash -s -- --enroll TOKEN
+EOF
+}
+
+find_host_env() {
+  local host_env="$HOST_ENV"
+  if [ ! -f "$host_env" ]; then
+    # Pre-rename installs wrote the host configuration under the old product
+    # directory. Look only at the known legacy path, never at arbitrary
+    # /etc/*/host.env files that belong to other software on the host.
+    local legacy_env="/etc/cloud9/host.env"
+    [ -f "$legacy_env" ] && host_env="$legacy_env"
+  fi
+  printf '%s\n' "$host_env"
+}
+
+run_status() {
+  local host_env
+  host_env="$(find_host_env)"
+  if [ -f "$host_env" ]; then
+    echo "Host configuration: $host_env"
+    if [ -r "$host_env" ]; then
+      cat "$host_env"
+    else
+      echo "(readable only by root)"
+    fi
+  else
+    echo "No $HOST_ENV found; this host has not been installed with n8code."
+  fi
+  echo
+  if command -v incus >/dev/null 2>&1; then
+    incus profile list --format csv -c n 2>/dev/null || true
+    incus image alias list --format csv 2>/dev/null || true
+  fi
+}
+

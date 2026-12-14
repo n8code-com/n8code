@@ -177,6 +177,7 @@ function sendError(res, status, title, detail) {
 }
 
 function safeUrlPath(rawUrl) {
+  if (String(rawUrl || "").startsWith("//")) return null
   let pathname
   try {
     pathname = new URL(rawUrl, "http://site.invalid").pathname
@@ -189,7 +190,20 @@ function safeUrlPath(rawUrl) {
     return null
   }
   if (pathname.includes("\0") || pathname.includes("\\")) return null
+  // `//host/path` is a scheme-relative URL in a Location header.
+  if (pathname.startsWith("//")) return null
   return pathname
+}
+
+function safeRedirectLocation(pathname, rawUrl) {
+  const encoded = pathname
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/")
+  if (encoded.startsWith("//")) return "/"
+  const queryIndex = String(rawUrl || "").indexOf("?")
+  const query = queryIndex >= 0 ? String(rawUrl).slice(queryIndex) : ""
+  return `${encoded}/${query}`
 }
 
 function insideRoot(root, candidate) {
@@ -243,17 +257,25 @@ function parseRange(header, size) {
 }
 
 async function serveFile(req, res, filePath, pathname, status = 200) {
+  // Resolve the real path first and serve that exact path, so a symlink cannot
+  // be swapped between the containment check and the read.
+  let realFile
+  try {
+    realFile = await fsp.realpath(filePath)
+  } catch {
+    return false
+  }
+  if (!(await realInsideRoot(config.root, realFile))) {
+    sendError(res, 403, "Forbidden", "That path is not part of this site.")
+    return true
+  }
   let stat
   try {
-    stat = await fsp.stat(filePath)
+    stat = await fsp.stat(realFile)
   } catch {
     return false
   }
   if (!stat.isFile()) return false
-  if (!(await realInsideRoot(config.root, filePath))) {
-    sendError(res, 403, "Forbidden", "That path is not part of this site.")
-    return true
-  }
   const type = MIME.get(path.extname(filePath).toLowerCase()) || "application/octet-stream"
   const tag = etag(stat)
   res.setHeader("Content-Type", type)
@@ -274,7 +296,7 @@ async function serveFile(req, res, filePath, pathname, status = 200) {
     res.setHeader("Accept-Ranges", "bytes")
     res.setHeader("Content-Length", range.end - range.start + 1)
     if (req.method === "HEAD") return res.end(), true
-    pipeline(fs.createReadStream(filePath, range), res, () => undefined)
+    pipeline(fs.createReadStream(realFile, range), res, () => undefined)
     return true
   }
   res.statusCode = status
@@ -284,7 +306,7 @@ async function serveFile(req, res, filePath, pathname, status = 200) {
     res.end()
     return true
   }
-  pipeline(fs.createReadStream(filePath), res, () => undefined)
+  pipeline(fs.createReadStream(realFile), res, () => undefined)
   return true
 }
 
@@ -312,7 +334,7 @@ async function handleStatic(req, res) {
     if (stat.isDirectory()) {
       if (!pathname.endsWith("/")) {
         res.statusCode = 308
-        res.setHeader("Location", `${pathname}/${(req.url || "").includes("?") ? `?${(req.url || "").split("?")[1]}` : ""}`)
+        res.setHeader("Location", safeRedirectLocation(pathname, req.url))
         return res.end()
       }
       candidate = path.join(candidate, config.index)
@@ -337,10 +359,13 @@ function proxyHeaders(req) {
   const headers = { ...req.headers }
   for (const key of HOP_BY_HOP) delete headers[key]
   const remote = req.socket.remoteAddress || ""
-  const prior = headers["x-forwarded-for"]
-  headers["x-forwarded-for"] = prior ? `${prior}, ${remote}` : remote
+  // The edge router is the trusted proxy hop. Never append a value the client
+  // supplied in X-Forwarded-* to the upstream request.
+  delete headers["x-forwarded-for"]
+  delete headers["x-forwarded-host"]
+  headers["x-forwarded-for"] = remote
   headers["x-forwarded-proto"] = req.headers["x-forwarded-proto"] || "http"
-  headers["x-forwarded-host"] = req.headers["x-forwarded-host"] || req.headers.host || ""
+  headers["x-forwarded-host"] = req.headers.host || ""
   headers["x-real-ip"] = remote
   return headers
 }
@@ -379,9 +404,9 @@ function handleUpgrade(req, socket, head) {
     return socket.destroy()
   }
   const upstream = net.connect(config.servicePort, "127.0.0.1", () => {
-    const headers = { ...req.headers }
-    headers["x-forwarded-proto"] = req.headers["x-forwarded-proto"] || "http"
-    headers["x-forwarded-host"] = req.headers["x-forwarded-host"] || req.headers.host || ""
+    const headers = proxyHeaders(req)
+    headers.connection = "Upgrade"
+    headers.upgrade = req.headers.upgrade || "websocket"
     const lines = [`GET ${req.url} HTTP/1.1`]
     for (const [key, value] of Object.entries(headers)) {
       if (Array.isArray(value)) for (const item of value) lines.push(`${key}: ${item}`)
@@ -402,8 +427,6 @@ const server = http.createServer((req, res) => {
     res.end(
       JSON.stringify({
         ok: true,
-        siteId: config.siteId,
-        kind: config.kind,
         uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
       }),
     )

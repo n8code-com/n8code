@@ -681,10 +681,18 @@ function unifiedDiff(oldText, newText, fromLabel, toLabel, context = 3) {
 /* Commands                                                            */
 /* ------------------------------------------------------------------ */
 
+const MAX_STDIN_BYTES = 16 * 1024 * 1024
+
 async function readStdin() {
   const chunks = []
+  let total = 0
   for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += buffer.length
+    if (total > MAX_STDIN_BYTES) {
+      throw new Error("The file upload is too large")
+    }
+    chunks.push(buffer)
   }
   return Buffer.concat(chunks)
 }
@@ -714,8 +722,18 @@ async function commandSave(args) {
   if (stat?.isDirectory()) throw new Error("Cannot save a folder")
   if (stat?.isSymbolicLink()) {
     // Keep the symlink itself; write through it and skip history because a
-    // snapshot restore would replace the link with a regular file.
-    fs.writeFileSync(abs, content)
+    // snapshot restore would replace the link with a regular file. The real
+    // target must still be inside the workspace.
+    let target = abs
+    try {
+      target = fs.realpathSync(abs)
+    } catch {
+      throw new Error("The symbolic link target does not exist")
+    }
+    if (target !== WORKSPACE_ROOT && !target.startsWith(WORKSPACE_ROOT + path.sep)) {
+      throw new Error("The symbolic link escapes the workspace")
+    }
+    fs.writeFileSync(target, content)
     return {
       ok: true,
       saved: true,
@@ -1381,13 +1399,15 @@ function commandWatch() {
     } catch (error) {
       logError(error)
     }
+    // The poller is a fallback for filesystems without recursive inotify and
+    // walks up to MAX_WALK_FILES entries; 15s keeps that cheap.
     pollTimer = setInterval(() => {
       try {
         scan()
       } catch (error) {
         logError(error)
       }
-    }, 5000)
+    }, 15_000)
   }
 
   const startWatcher = (config, signature) => {

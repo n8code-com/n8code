@@ -74,7 +74,8 @@ function validTarget(raw) {
   const match = /^([0-9a-fA-F:.]+):(\d{1,5})$/.exec(raw.trim())
   if (!match) return null
   if (!PRIVATE_TARGET.test(match[1])) return null
-  if (!ALLOW_LOOPBACK && (match[1] === "127.0.0.1" || match[1] === "::1")) return null
+  // The whole 127.0.0.0/8 block is loopback, not only 127.0.0.1.
+  if (!ALLOW_LOOPBACK && (/^127\./.test(match[1]) || match[1] === "::1")) return null
   if (Number(match[2]) !== TARGET_PORT) return null
   return `${match[1]}:${match[2]}`
 }
@@ -173,10 +174,13 @@ function proxyHeaders(req) {
   const headers = { ...req.headers }
   for (const key of HOP_BY_HOP) delete headers[key]
   const remote = req.socket.remoteAddress || ""
-  const prior = headers["x-forwarded-for"]
-  headers["x-forwarded-for"] = prior ? `${prior}, ${remote}` : remote
+  // Do not append attacker-supplied X-Forwarded-* values. The edge only trusts
+  // the immediate proxy hop; the host comes from the Host header it verified.
+  delete headers["x-forwarded-for"]
+  delete headers["x-forwarded-host"]
+  headers["x-forwarded-for"] = remote
   headers["x-forwarded-proto"] = req.headers["x-forwarded-proto"] || "http"
-  headers["x-forwarded-host"] = req.headers["x-forwarded-host"] || req.headers.host || ""
+  headers["x-forwarded-host"] = req.headers.host || ""
   headers["x-real-ip"] = remote
   const cookie = stripControlPlaneCookies(headers.cookie)
   if (cookie) headers.cookie = cookie
@@ -231,6 +235,7 @@ function handleUpgrade(req, socket, head) {
     // handshake. Re-add them only on the upgrade path.
     headers.connection = "Upgrade"
     headers.upgrade = req.headers.upgrade || "websocket"
+    delete headers["proxy-connection"]
     const lines = [`GET ${req.url} HTTP/1.1`]
     for (const [key, value] of Object.entries(headers)) {
       if (Array.isArray(value)) for (const item of value) lines.push(`${key}: ${item}`)
@@ -251,7 +256,6 @@ const server = http.createServer((req, res) => {
     res.end(
       JSON.stringify({
         ok: true,
-        routes: routes.size,
         uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
       }),
     )
@@ -269,11 +273,16 @@ server.keepAliveTimeout = 65_000
 const askServer = http.createServer((req, res) => {
   if (req.url === HEALTH_PATH || req.url?.startsWith(`${HEALTH_PATH}?`)) {
     res.setHeader("Content-Type", "application/json")
-    res.end(JSON.stringify({ ok: true, routes: routes.size }))
+    res.end(JSON.stringify({ ok: true }))
     return
   }
-  const url = new URL(req.url || "/", "http://edge.invalid")
-  const domain = normalizeHost(url.searchParams.get("domain"))
+  let domain = null
+  try {
+    const url = new URL(req.url || "/", "http://edge.invalid")
+    domain = normalizeHost(url.searchParams.get("domain"))
+  } catch {
+    // Malformed query strings are simply not approved.
+  }
   if (domain && routes.has(domain)) {
     res.statusCode = 200
     res.end("ok")

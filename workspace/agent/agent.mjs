@@ -103,7 +103,12 @@ async function heartbeat() {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`)
+  let url
+  try {
+    url = new URL(req.url ?? "/", "http://localhost")
+  } catch {
+    return json(res, 400, { error: "bad_request" })
+  }
 
   if (req.method === "GET" && url.pathname === "/health") {
     return json(res, 200, {

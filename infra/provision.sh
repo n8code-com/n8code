@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# HISTORICAL REFERENCE ONLY.
+#
+# The golden image is built by scripts/build-image.sh from the official upstream
+# repositories. This script is not called by the host installer, the image bake,
+# the control plane or `n8code update`; do not use it to carry a fix.
 set -euxo pipefail
 export DEBIAN_FRONTEND=noninteractive
 # Ubuntu 24.04's needrestart restarts sshd after package upgrades, which can

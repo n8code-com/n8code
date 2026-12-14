@@ -40,16 +40,27 @@ SSH_PUBKEY="${N8CODE_SSH_PUBKEY:-}"
 ADMIN_CIDR="${N8CODE_ADMIN_CIDR:-}"
 ENABLE_FAIL2BAN="${N8CODE_FAIL2BAN:-1}"
 ENABLE_FORWARD_UNIT="${N8CODE_FORWARD_UNIT:-1}"
+DISABLE_UFW="${N8CODE_DISABLE_UFW:-0}"
 ASSUME_YES="${N8CODE_ASSUME_YES:-0}"
 UPDATE="${N8CODE_UPDATE:-0}"
 IMAGE_VERSION="${N8CODE_IMAGE_VERSION:-}"
 IMAGE_FINGERPRINT="${N8CODE_IMAGE_FINGERPRINT:-}"
 IMAGE_SHA256="${N8CODE_IMAGE_SHA256:-}"
+# Extract a flat string field from version.json without requiring jq or git,
+# which are not installed yet on a minimal host (they are installed later in
+# the base-packages block).
+version_json_field() {
+  local key="$1" file="$ENGINE_DIR/version.json"
+  [ -f "$file" ] || return 0
+  sed -n 's/.*"'"$key"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" 2>/dev/null | head -1
+}
 # Human-readable release numbers from the public repository; no hashes.
-ENGINE_VERSION="$(jq -r '.version // empty' "$ENGINE_DIR/version.json" 2>/dev/null || true)"
-[ -n "$ENGINE_VERSION" ] || ENGINE_VERSION="$(git -C "$ENGINE_DIR" rev-parse --short HEAD 2>/dev/null || true)"
+ENGINE_VERSION="$(version_json_field version)"
+if [ -z "$ENGINE_VERSION" ] && command -v git >/dev/null 2>&1; then
+  ENGINE_VERSION="$(git -C "$ENGINE_DIR" rev-parse --short HEAD 2>/dev/null || true)"
+fi
 if [ -z "${IMAGE_VERSION:-}" ]; then
-  IMAGE_VERSION="$(jq -r '.image // empty' "$ENGINE_DIR/version.json" 2>/dev/null || true)"
+  IMAGE_VERSION="$(version_json_field image)"
 fi
 # Host runtime without any golden image. The control plane can install the
 # workspace image later with `n8code update`, so a VPS can be prepared before a
@@ -77,9 +88,9 @@ create_instance_from_image() {
   local image="$1"
   local name="$2"
   local profile="$3"
-  local log_file="/tmp/n8code-create-${name}.log"
-  local pid i
-  rm -f "$log_file"
+  local log_dir log_file pid i
+  log_dir="$(mktemp -d "${TMPDIR:-/tmp}/n8code-create.XXXXXX")"
+  log_file="${log_dir}/${name}.log"
   ( incus init "$image" "$name" -p "$profile" --quiet >"$log_file" 2>&1 ) &
   pid=$!
   i=0
@@ -96,20 +107,23 @@ create_instance_from_image() {
   if ! incus info "$name" >/dev/null 2>&1; then
     wait "$pid" 2>/dev/null || true
     [ -s "$log_file" ] && cat "$log_file" >&2
+    rm -rf "$log_dir"
     return 1
   fi
-  for i in 1 2 3 4 5; do
+  # Wait at most 5s for the CLI to detach, polling instead of burning 5s every time.
+  for i in $(seq 1 25); do
     kill -0 "$pid" 2>/dev/null || break
-    sleep 1
+    sleep 0.2
   done
   kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
+  rm -rf "$log_dir"
   return 0
 }
 
 usage() {
   cat <<'EOF'
-Usage: install-incus-host.sh [options]
+Usage: install-host.sh [options]
 
 Options:
   --engine-dir PATH       Public engine checkout used to build the image
@@ -135,6 +149,7 @@ Options:
   --admin-cidr CIDR       Extra fail2ban ignoreip entry (repeatable with commas)
   --skip-fail2ban         Do not install/configure fail2ban
   --no-forward-unit       Do not install the Incus bridge FORWARD unit
+  --disable-ufw           Stop and disable ufw on the host (off by default)
   --update                Re-apply the profile/units/user to an existing host
   --yes                   Non-interactive
   -h, --help              Show this help
@@ -167,6 +182,7 @@ while [ $# -gt 0 ]; do
     --admin-cidr) ADMIN_CIDR="$2"; shift 2 ;;
     --skip-fail2ban) ENABLE_FAIL2BAN=0; shift ;;
     --no-forward-unit) ENABLE_FORWARD_UNIT=0; shift ;;
+    --disable-ufw) DISABLE_UFW=1; shift ;;
     --update) UPDATE=1; shift ;;
     --yes) ASSUME_YES=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -252,12 +268,9 @@ if [ -z "$SSH_PUBKEY" ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]
     SSH_PUBKEY="$(head -1 "$SUDO_HOME/.ssh/authorized_keys")"
   fi
 fi
-if [ -z "$SSH_PUBKEY" ]; then
-  LEGACY_KEY_FILE="$(find /home -mindepth 3 -maxdepth 3 -path '*/.ssh/authorized_keys' -type f 2>/dev/null | head -1)"
-  if [ -n "$LEGACY_KEY_FILE" ]; then
-    SSH_PUBKEY="$(head -1 "$LEGACY_KEY_FILE")"
-  fi
-fi
+# Do not harvest keys from every /home/*/.ssh/authorized_keys: that silently
+# copies unrelated users' credentials into the Incus-admin host user. Only the
+# app user's key and the invoking sudo user's key are valid sources.
 [ -n "$SSH_PUBKEY" ] || die "Provide --ssh-pubkey-file or --ssh-pubkey for the ${SSH_USER} user."
 
 if [ "$ASSUME_YES" != "1" ]; then
@@ -273,7 +286,6 @@ if [ "$ASSUME_YES" != "1" ]; then
   read -r -p "Continue? [y/N] " answer
   case "$answer" in y|Y|yes|YES) ;; *) die "Aborted." ;; esac
 fi
-
 # ---------------------------------------------------------------------------
 # Base packages
 # ---------------------------------------------------------------------------
@@ -319,7 +331,7 @@ case "$DISTRO_FAMILY" in
   debian)
     install -d -m 0755 /etc/apt/keyrings
     if [ ! -s /etc/apt/keyrings/zabbly.gpg ]; then
-      curl -fsSL https://pkgs.zabbly.com/key.asc \
+      curl --proto '=https' --tlsv1.2 -fsSL https://pkgs.zabbly.com/key.asc \
         | gpg --dearmor --yes -o /etc/apt/keyrings/zabbly.gpg
       chmod 0644 /etc/apt/keyrings/zabbly.gpg
     fi
@@ -382,8 +394,14 @@ if command -v snap >/dev/null 2>&1 && snap list 2>/dev/null | grep -q '^lxd '; t
   snap remove --purge lxd || true
 fi
 systemctl disable --now lxd lxd-agent lxd-installer.socket 2>/dev/null || true
-# N8code uses fail2ban only; firewalls are managed by the host operator.
-systemctl disable --now ufw 2>/dev/null || true
+# N8code uses fail2ban only; firewalls are managed by the host operator. Do not
+# silently tear down ufw: only do it when the operator explicitly opted in.
+if [ "$DISABLE_UFW" = "1" ]; then
+  log "Disabling ufw by request (--disable-ufw)"
+  systemctl disable --now ufw 2>/dev/null || true
+elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then
+  warn "ufw is active. N8code does not change it; open the workspace bridge yourself or pass --disable-ufw."
+fi
 
 # SELinux: Incus privileged containers need a policy we do not ship, so an
 # enforcing host cannot run workspaces. Switch to permissive and say so once.
@@ -407,7 +425,6 @@ incus version >/dev/null 2>&1   || die "The incus daemon is not running. Check: 
 
 incus --version
 log "Incus installed: $(incus version | head -1)"
-
 # ---------------------------------------------------------------------------
 # Incus init (bridge + default profile)
 # ---------------------------------------------------------------------------
@@ -434,8 +451,9 @@ if [ ! -f "$POOL_PATH" ]; then
     esac
   }
   initial_kb="$(pool_size_kb)"
-  disk_total_kb="$(df -Pk / | awk 'NR==2 {print $2}')"
-  disk_avail_kb="$(df -Pk / | awk 'NR==2 {print $4}')"
+  read -r disk_total_kb disk_avail_kb <<EOF
+$(df -Pk / | awk 'NR==2 {print $2, $4}')
+EOF
   cap_kb=$(( disk_total_kb * 80 / 100 ))
   headroom_kb=$(( disk_avail_kb - POOL_RESERVE_GB * 1024 * 1024 ))
   [ "$headroom_kb" -lt "$cap_kb" ] && cap_kb="$headroom_kb"
@@ -489,7 +507,7 @@ else
       create_error=""
       break
     fi
-    warn "Pool ${POOL_NAME} create attempt ${attempt}/3 did not land: ${create_error##*$'\n'}"
+    warn "Pool ${POOL_NAME} create attempt ${attempt}/10 did not land: ${create_error##*$'\n'}"
     sleep 5
   done
   incus storage list --format csv -c n | grep -qx "$POOL_NAME" \
@@ -517,8 +535,9 @@ grow_pool() {
   mountpoint="/var/lib/incus/storage-pools/${POOL_NAME}"
   [ -d "$mountpoint" ] || return 0
   current_kb=$(( $(stat -c%s "$POOL_PATH") / 1024 ))
-  avail_kb=$(df -Pk / | awk 'NR==2 {print $4}')
-  total_kb=$(df -Pk / | awk 'NR==2 {print $2}')
+  read -r total_kb avail_kb <<EOF
+$(df -Pk / | awk 'NR==2 {print $2, $4}')
+EOF
   reserve_kb=$(( POOL_RESERVE_GB * 1024 * 1024 ))
   grow_kb=$(( avail_kb - reserve_kb ))
   if [ "$grow_kb" -le 0 ]; then
@@ -554,7 +573,6 @@ grow_pool() {
   df -h "$mountpoint" | tail -1
 }
 grow_pool || warn "Storage pool growth failed; continuing with the current size"
-
 # ---------------------------------------------------------------------------
 # n8code-ws profile
 # ---------------------------------------------------------------------------
@@ -613,7 +631,21 @@ fi
 # ---------------------------------------------------------------------------
 # Boot persistence: btrfs loop before Incus, bridge forwarding after Docker
 # ---------------------------------------------------------------------------
-cat > /etc/systemd/system/n8code-incus-fast-loop.service <<EOF
+UNIT_CHANGED=0
+write_unit() {
+  local path="$1" tmp
+  tmp="$(mktemp)"
+  cat >"$tmp"
+  if cmp -s "$tmp" "$path"; then
+    rm -f "$tmp"
+  else
+    install -m 0644 "$tmp" "$path"
+    rm -f "$tmp"
+    UNIT_CHANGED=1
+  fi
+}
+
+write_unit /etc/systemd/system/n8code-incus-fast-loop.service <<EOF
 [Unit]
 Description=Attach the ${POOL_DRIVER} loop image for the Incus ${POOL_NAME} storage pool
 DefaultDependencies=no
@@ -632,13 +664,16 @@ ExecStart=/bin/bash -c 'if losetup -j ${POOL_PATH} | grep -q .; then exit 0; fi;
 WantedBy=multi-user.target
 EOF
 
-cat > /etc/sysctl.d/99-n8code-incus.conf <<'EOF'
+if [ ! -f /etc/sysctl.d/99-n8code-incus.conf ] \
+  || ! grep -qx 'net.ipv4.ip_forward = 1' /etc/sysctl.d/99-n8code-incus.conf 2>/dev/null; then
+  cat > /etc/sysctl.d/99-n8code-incus.conf <<'EOF'
 net.ipv4.ip_forward = 1
 EOF
-sysctl --system >/dev/null
+  sysctl -p /etc/sysctl.d/99-n8code-incus.conf >/dev/null 2>&1 || sysctl --system >/dev/null
+fi
 
 if [ "$ENABLE_FORWARD_UNIT" = "1" ]; then
-  cat > /etc/systemd/system/n8code-incus-forward.service <<'EOF'
+  write_unit /etc/systemd/system/n8code-incus-forward.service <<'EOF'
 [Unit]
 Description=Allow forwarding for the Incus bridge (Docker sets FORWARD policy DROP)
 After=network-online.target docker.service incus.service
@@ -654,20 +689,24 @@ WantedBy=multi-user.target
 EOF
 fi
 
-systemctl daemon-reload
-systemctl enable --now n8code-incus-fast-loop.service
+if [ "$UNIT_CHANGED" = "1" ]; then
+  systemctl daemon-reload
+fi
+systemctl enable n8code-incus-fast-loop.service >/dev/null 2>&1 || true
+systemctl start n8code-incus-fast-loop.service >/dev/null 2>&1 || true
 if [ "$ENABLE_FORWARD_UNIT" = "1" ]; then
-  systemctl enable --now n8code-incus-forward.service
+  systemctl enable n8code-incus-forward.service >/dev/null 2>&1 || true
+  systemctl start n8code-incus-forward.service >/dev/null 2>&1 || true
   systemd-analyze verify n8code-incus-fast-loop.service n8code-incus-forward.service 2>/dev/null || true
 else
   systemd-analyze verify n8code-incus-fast-loop.service 2>/dev/null || true
 fi
-
 # ---------------------------------------------------------------------------
 # Golden image
 # ---------------------------------------------------------------------------
 CURRENT_FP=""
 IMAGE_PRESENT=0
+ADOPTED_LEGACY_FP=""
 if incus image alias list --format csv | cut -d, -f1 | grep -qx "$IMAGE_NAME"; then
   CURRENT_FP="$(incus image alias list --format csv | awk -F, -v n="$IMAGE_NAME" '$1==n{print $2; exit}')"
   IMAGE_PRESENT=1
@@ -679,6 +718,7 @@ elif incus image alias list --format csv | cut -d, -f1 | grep -Eq -- '-workspace
   log "Creating ${IMAGE_NAME} alias for existing image ${OLD_FINGERPRINT}"
   incus image alias create "$IMAGE_NAME" "$OLD_FINGERPRINT"
   CURRENT_FP="$OLD_FINGERPRINT"
+  ADOPTED_LEGACY_FP="$OLD_FINGERPRINT"
   IMAGE_PRESENT=1
 fi
 
@@ -694,10 +734,15 @@ if [ "$NO_IMAGE" = "1" ]; then
 elif [ "$IMAGE_PRESENT" = "1" ]; then
   log "Image ${IMAGE_NAME} is already built; skipping the build"
 else
-  [ -x "$ENGINE_DIR/scripts/build-image.sh" ]     || die "Image build script missing at ${ENGINE_DIR}/scripts/build-image.sh"
+  [ -x "$ENGINE_DIR/scripts/build-image.sh" ] \
+    || die "Image build script missing at ${ENGINE_DIR}/scripts/build-image.sh"
   log "Building the workspace image from official sources (this takes a few minutes)"
-  N8CODE_IMAGE_ALIAS="$IMAGE_NAME"   N8CODE_EXPORT_PATH=""     bash "$ENGINE_DIR/scripts/build-image.sh" >&2
-  incus image alias list --format csv | cut -d, -f1 | grep -qx "$IMAGE_NAME"     || die "The image build did not publish ${IMAGE_NAME}"
+  # An empty export path now means "do not export": the image is used locally
+  # from the Incus alias and a 4 GB tarball is never written on the host.
+  N8CODE_IMAGE_ALIAS="$IMAGE_NAME" N8CODE_EXPORT_PATH="" \
+    bash "$ENGINE_DIR/scripts/build-image.sh" >&2
+  incus image alias list --format csv | cut -d, -f1 | grep -qx "$IMAGE_NAME" \
+    || die "The image build did not publish ${IMAGE_NAME}"
   CURRENT_FP="$(incus image alias list --format csv | awk -F, -v n="$IMAGE_NAME" '$1==n{print $2; exit}')"
   IMAGE_PRESENT=1
 fi
@@ -725,14 +770,16 @@ if [ "$IMAGE_NAME" != "$LEGACY_IMAGE_NAME" ] \
     || warn "Could not delete legacy alias ${LEGACY_IMAGE_NAME}"
 fi
 
-# Remove untagged image templates left behind by the alias migration. Containers
-# keep their own rootfs volumes, so this never deletes a workspace or its data.
-incus image list --format csv -c l,f 2>/dev/null \
-  | awk -F, '$1 == "" && $2 != "" {print $2}' \
-  | while read -r stale_fp; do
-      [ -n "$stale_fp" ] && incus image delete "$stale_fp" >/dev/null 2>&1 || true
-    done
-
+# Remove only the image this run adopted from the pre-rename alias once it has
+# no aliases left. Never delete every untagged image on the host: other
+# products and future n8code images may legitimately live there.
+if [ -n "$ADOPTED_LEGACY_FP" ] && [ "$ADOPTED_LEGACY_FP" != "$CURRENT_FP" ]; then
+  if ! incus image alias list --format csv 2>/dev/null \
+    | awk -F, -v fp="$ADOPTED_LEGACY_FP" '$2 == fp { found = 1 } END { exit found ? 0 : 1 }'; then
+    incus image delete "$ADOPTED_LEGACY_FP" >/dev/null 2>&1 \
+      || warn "Could not delete the replaced legacy image ${ADOPTED_LEGACY_FP:0:12}"
+  fi
+fi
 # ---------------------------------------------------------------------------
 # Site runtime image, profile and per-host edge router
 # ---------------------------------------------------------------------------
@@ -803,7 +850,9 @@ if incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAM
       EXISTING_EDGE_FP="$(incus config get "$EDGE_CONTAINER" user.n8code.site_image_fingerprint 2>/dev/null || true)"
       if [ -n "$SITE_IMAGE_FINGERPRINT" ] && [ -n "$EXISTING_EDGE_FP" ] && [ "$EXISTING_EDGE_FP" != "$SITE_IMAGE_FINGERPRINT" ]; then
         log "Recreating ${EDGE_CONTAINER} for site image ${SITE_IMAGE_FINGERPRINT:0:12}"
-        incus file pull "$EDGE_CONTAINER/etc/n8code/routes.json" /tmp/n8code-edge-routes.json >/dev/null 2>&1 || true
+        EDGE_ROUTES_TMP="$(mktemp "${TMPDIR:-/tmp}/n8code-edge-routes.XXXXXX")"
+        incus file pull "$EDGE_CONTAINER/etc/n8code/routes.json" "$EDGE_ROUTES_TMP" >/dev/null 2>&1 \
+          || { rm -f "$EDGE_ROUTES_TMP"; EDGE_ROUTES_TMP=""; }
         incus stop "$EDGE_CONTAINER" >/dev/null 2>&1 || true
         incus delete --force "$EDGE_CONTAINER" >/dev/null 2>&1 || true
         EDGE_EXISTED=0
@@ -831,10 +880,11 @@ if incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAM
       sleep 2
     done
     timeout 30 incus exec "$EDGE_CONTAINER" -- systemctl is-system-running --wait >/dev/null 2>&1 || true
-    if [ -s /tmp/n8code-edge-routes.json ]; then
-      incus file push /tmp/n8code-edge-routes.json "$EDGE_CONTAINER/etc/n8code/routes.json" >/dev/null 2>&1 || true
-      rm -f /tmp/n8code-edge-routes.json
+    if [ -n "${EDGE_ROUTES_TMP:-}" ] && [ -s "$EDGE_ROUTES_TMP" ]; then
+      incus file push "$EDGE_ROUTES_TMP" "$EDGE_CONTAINER/etc/n8code/routes.json" >/dev/null 2>&1 || true
     fi
+    [ -n "${EDGE_ROUTES_TMP:-}" ] && rm -f "$EDGE_ROUTES_TMP"
+    EDGE_ROUTES_TMP=""
 
     EDGE_ASK_HOST="127.0.0.1"
     [ "$EDGE_MODE" = "shared" ] && EDGE_ASK_HOST="0.0.0.0"
@@ -964,7 +1014,6 @@ PY
 else
   warn "No ${SITE_IMAGE_NAME} image; site hosting and the edge router are disabled on this host"
 fi
-
 # ---------------------------------------------------------------------------
 # Key-only app user
 # ---------------------------------------------------------------------------
@@ -987,17 +1036,9 @@ touch "${SSH_HOME}/.ssh/authorized_keys"
 if ! grep -qxF "$SSH_PUBKEY" "${SSH_HOME}/.ssh/authorized_keys"; then
   printf '%s\n' "$SSH_PUBKEY" >> "${SSH_HOME}/.ssh/authorized_keys"
 fi
-# Adopt keys from a pre-rename host user without hardcoding its product name.
-for legacy_keys in /home/*/.ssh/authorized_keys; do
-  [ -s "$legacy_keys" ] || continue
-  [ "$legacy_keys" = "/home/${SSH_USER}/.ssh/authorized_keys" ] && continue
-  while IFS= read -r legacy_key; do
-    [ -n "$legacy_key" ] || continue
-    if ! grep -qxF "$legacy_key" "${SSH_HOME}/.ssh/authorized_keys"; then
-      printf '%s\n' "$legacy_key" >> "${SSH_HOME}/.ssh/authorized_keys"
-    fi
-  done < "$legacy_keys"
-done
+# Only migrate the same app user's key from its previous home. Do not copy keys
+# from every /home/* user into the Incus-admin account: that turns any local
+# account's key into host control.
 if [ -s "/home/${SSH_USER}/.ssh/authorized_keys" ] && [ "${SSH_HOME}" != "/home/${SSH_USER}" ]; then
   while IFS= read -r old_key; do
     [ -n "$old_key" ] || continue
@@ -1036,7 +1077,10 @@ ignoreip = ${IGNOREIP}
 EOF
   systemctl enable fail2ban
   systemctl restart fail2ban
-  sleep 2
+  for _ in $(seq 1 20); do
+    fail2ban-client status sshd >/dev/null 2>&1 && break
+    sleep 0.5
+  done
   fail2ban-client status sshd || warn "sshd jail is not active yet; check journalctl -u fail2ban"
 fi
 
@@ -1046,53 +1090,71 @@ fi
 install -d -m 0755 /etc/n8code
 IMAGE_FP_FULL="$(incus image list "$IMAGE_NAME" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
 [ -n "$IMAGE_FINGERPRINT" ] || IMAGE_FINGERPRINT="$IMAGE_FP_FULL"
-cat > /etc/n8code/host.env <<EOF
-N8CODE_IMAGE=${IMAGE_NAME}
-N8CODE_IMAGE_PRESENT=${IMAGE_PRESENT}
-N8CODE_PROFILE=${PROFILE_NAME}
-N8CODE_POOL=${POOL_NAME}
-N8CODE_POOL_PATH=${POOL_PATH}
-N8CODE_LOOP_DEVICE=${LOOP_DEVICE}
-N8CODE_SSH_USER=${SSH_USER}
-N8CODE_IMAGE_FILE=
-N8CODE_IMAGE_VERSION=${IMAGE_VERSION:-built}
-N8CODE_ENGINE_VERSION=${ENGINE_VERSION}
-N8CODE_IMAGE_FINGERPRINT=${IMAGE_FINGERPRINT}
-N8CODE_IMAGE_SHA256=
-N8CODE_IMAGE_URL=
-N8CODE_SITE_IMAGE=${SITE_IMAGE_NAME}
-N8CODE_SITE_PROFILE=${SITE_PROFILE}
-N8CODE_SITE_IMAGE_VERSION=
-N8CODE_SITE_IMAGE_FINGERPRINT=
-N8CODE_SITE_IMAGE_SHA256=
-N8CODE_SITE_IMAGE_URL=
-N8CODE_EDGE_CONTAINER=${EDGE_CONTAINER}
-N8CODE_EDGE_MODE=${EDGE_MODE_ACTUAL}
-N8CODE_SITE_EDGE_PORT=${SITE_EDGE_PORT}
-N8CODE_CONTROL_PLANE=${CONTROL_PLANE}
-N8CODE_ADMIN_CIDR=${ADMIN_CIDR}
-N8CODE_INSTALLER_URL=${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}
-N8CODE_INSTALLED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-N8CODE_UPDATED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-EOF
-chmod 0644 /etc/n8code/host.env
+# host.env is sourced by `n8code update` as root. Write it atomically and use
+# %q so a path or CIDR can never turn into shell code; keep the original
+# install timestamp across updates.
+PREVIOUS_INSTALLED_AT=""
+if [ -f /etc/n8code/host.env ]; then
+  PREVIOUS_INSTALLED_AT="$(grep -E '^N8CODE_INSTALLED_AT=' /etc/n8code/host.env 2>/dev/null \
+    | head -1 | cut -d= -f2- | tr -d "'\"")"
+fi
+[ -n "$PREVIOUS_INSTALLED_AT" ] || PREVIOUS_INSTALLED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+HOST_ENV_TMP="$(mktemp /etc/n8code/host.env.XXXXXX)"
+host_env_line() { printf '%s=%q\n' "$1" "$2" >>"$HOST_ENV_TMP"; }
+host_env_line N8CODE_IMAGE "$IMAGE_NAME"
+host_env_line N8CODE_IMAGE_PRESENT "$IMAGE_PRESENT"
+host_env_line N8CODE_PROFILE "$PROFILE_NAME"
+host_env_line N8CODE_POOL "$POOL_NAME"
+host_env_line N8CODE_POOL_PATH "$POOL_PATH"
+host_env_line N8CODE_LOOP_DEVICE "$LOOP_DEVICE"
+host_env_line N8CODE_SSH_USER "$SSH_USER"
+host_env_line N8CODE_IMAGE_FILE ""
+host_env_line N8CODE_IMAGE_VERSION "${IMAGE_VERSION:-built}"
+host_env_line N8CODE_ENGINE_VERSION "$ENGINE_VERSION"
+host_env_line N8CODE_IMAGE_FINGERPRINT "$IMAGE_FINGERPRINT"
+host_env_line N8CODE_IMAGE_SHA256 ""
+host_env_line N8CODE_IMAGE_URL ""
+host_env_line N8CODE_SITE_IMAGE "$SITE_IMAGE_NAME"
+host_env_line N8CODE_SITE_PROFILE "$SITE_PROFILE"
+host_env_line N8CODE_SITE_IMAGE_VERSION ""
+host_env_line N8CODE_SITE_IMAGE_FINGERPRINT ""
+host_env_line N8CODE_SITE_IMAGE_SHA256 ""
+host_env_line N8CODE_SITE_IMAGE_URL ""
+host_env_line N8CODE_EDGE_CONTAINER "$EDGE_CONTAINER"
+host_env_line N8CODE_EDGE_MODE "$EDGE_MODE_ACTUAL"
+host_env_line N8CODE_SITE_EDGE_PORT "$SITE_EDGE_PORT"
+host_env_line N8CODE_CONTROL_PLANE "$CONTROL_PLANE"
+host_env_line N8CODE_ADMIN_CIDR "$ADMIN_CIDR"
+host_env_line N8CODE_INSTALLER_URL "${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}"
+host_env_line N8CODE_INSTALLED_AT "$PREVIOUS_INSTALLED_AT"
+host_env_line N8CODE_UPDATED_AT "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+chmod 0644 "$HOST_ENV_TMP"
+mv -f "$HOST_ENV_TMP" /etc/n8code/host.env
 # Keep the CLI and the passwordless update rule in sync. The rule lets the
 # control-plane Update button run `sudo -n /usr/local/bin/n8code update` as the
-# key-only host user; the CLI is served from the same public control plane.
-# The CLI comes from the public engine mirror, not the control plane, so a push
-# to n8code-com/n8code updates every host on its next `n8code update`.
-N8CODE_CLI_URL="${N8CODE_CLI_URL:-https://get.n8code.com/n8code}"
-if curl -fsSL --retry 3 --connect-timeout 20 "$N8CODE_CLI_URL" -o /usr/local/bin/n8code.new 2>/dev/null; then
-  install -m 0755 /usr/local/bin/n8code.new /usr/local/bin/n8code
-  rm -f /usr/local/bin/n8code.new
+# key-only host user. Prefer the CLI from the engine checkout we already have:
+# one less network fetch and no version skew with this installer.
+if [ -x "$ENGINE_DIR/n8code" ]; then
+  install -m 0755 "$ENGINE_DIR/n8code" /usr/local/bin/n8code
+else
+  N8CODE_CLI_URL="${N8CODE_CLI_URL:-https://get.n8code.com/n8code}"
+  if curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --connect-timeout 20 \
+    "$N8CODE_CLI_URL" -o /usr/local/bin/n8code.new 2>/dev/null; then
+    install -m 0755 /usr/local/bin/n8code.new /usr/local/bin/n8code
+    rm -f /usr/local/bin/n8code.new
+  else
+    warn "Could not fetch the n8code CLI from ${N8CODE_CLI_URL}; updates will install it on the next successful run."
+  fi
+fi
+if [ -x /usr/local/bin/n8code ]; then
   if ! /usr/local/bin/n8code enable-updates --user "$SSH_USER"; then
     warn "Could not enable passwordless updates for ${SSH_USER}; run n8code enable-updates as root once."
   fi
-else
-  warn "Could not fetch the n8code CLI from ${N8CODE_CLI_URL}; updates will install it on the next successful run."
 fi
 # The new /etc/n8code/host.env is authoritative; remove the pre-rename config.
-rm -rf /etc/cloud9
+if [ -d /etc/cloud9 ] && [ -f /etc/n8code/host.env ]; then
+  rm -rf /etc/cloud9
+fi
 
 # ---------------------------------------------------------------------------
 # Summary

@@ -33,6 +33,11 @@ done
 [ "$(id -u)" -eq 0 ] || { echo "Run as root" >&2; exit 1; }
 for file in server.mjs router.mjs Caddyfile n8code-site.service n8code-edge.service n8code-edge-caddy.service; do
   [ -s "${RUNTIME_DIR}/${file}" ] || { echo "Missing ${RUNTIME_DIR}/${file}" >&2; exit 1; }
+  # The runtime directory is staged through /tmp. Refuse symlinks and files
+  # that are not owned by root, so a local user cannot plant a service file.
+  [ ! -L "${RUNTIME_DIR}/${file}" ] || { echo "Refusing symlink ${RUNTIME_DIR}/${file}" >&2; exit 1; }
+  [ "$(stat -c '%u' "${RUNTIME_DIR}/${file}")" = "0" ] \
+    || { echo "Refusing non-root-owned ${RUNTIME_DIR}/${file}" >&2; exit 1; }
 done
 
 export DEBIAN_FRONTEND=noninteractive

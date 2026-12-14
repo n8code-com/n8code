@@ -57,12 +57,14 @@ install -d -m 0755 "$ANDROID_HOME"
 # archive package still supplies the SDL/ffmpeg dependencies.
 if [ ! -x "$SCRCPY_DIR/scrcpy" ]; then
   log "Installing scrcpy ${SCRCPY_VERSION} from the upstream release"
-  curl -fL --retry 3 --retry-delay 2 -o /tmp/n8code-scrcpy.tar.gz \
-    "https://github.com/Genymobile/scrcpy/releases/download/v${SCRCPY_VERSION}/scrcpy-linux-x86_64-v${SCRCPY_VERSION}.tar.gz"
+  scrcpy_archive="$(mktemp "${TMPDIR:-/tmp}/n8code-scrcpy.XXXXXX.tar.gz")"
+  curl --proto '=https' --tlsv1.2 -fL --retry 3 --retry-delay 2 -o "$scrcpy_archive" \
+    "https://github.com/Genymobile/scrcpy/releases/download/v${SCRCPY_VERSION}/scrcpy-linux-x86_64-v${SCRCPY_VERSION}.tar.gz" \
+    || { rm -f "$scrcpy_archive"; exit 1; }
   rm -rf "$SCRCPY_DIR"
   install -d -m 0755 "$SCRCPY_DIR"
-  tar -xzf /tmp/n8code-scrcpy.tar.gz -C "$SCRCPY_DIR" --strip-components=1
-  rm -f /tmp/n8code-scrcpy.tar.gz
+  tar -xzf "$scrcpy_archive" -C "$SCRCPY_DIR" --strip-components=1
+  rm -f "$scrcpy_archive"
 fi
 chmod 0755 "$SCRCPY_DIR/scrcpy"
 ln -sf "$SCRCPY_DIR/scrcpy" /usr/local/bin/scrcpy
@@ -70,12 +72,14 @@ ln -sf "$SCRCPY_DIR/scrcpy" /usr/local/bin/scrcpy
 
 if [ ! -x "$SDKMANAGER" ]; then
   log "Downloading Android command-line tools"
-  curl -fL --retry 3 --retry-delay 2 -o /tmp/n8code-cmdline-tools.zip "$CMDLINE_URL"
+  tools_zip="$(mktemp "${TMPDIR:-/tmp}/n8code-cmdline-tools.XXXXXX.zip")"
+  curl --proto '=https' --tlsv1.2 -fL --retry 3 --retry-delay 2 -o "$tools_zip" "$CMDLINE_URL" \
+    || { rm -f "$tools_zip"; exit 1; }
   rm -rf "$ANDROID_HOME/cmdline-tools"
   install -d -m 0755 "$ANDROID_HOME/cmdline-tools"
-  unzip -q /tmp/n8code-cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
+  unzip -q "$tools_zip" -d "$ANDROID_HOME/cmdline-tools"
   mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
-  rm -f /tmp/n8code-cmdline-tools.zip
+  rm -f "$tools_zip"
 fi
 
 export JAVA_HOME

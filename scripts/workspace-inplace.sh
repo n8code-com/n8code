@@ -20,10 +20,69 @@
 set -u
 export DEBIAN_FRONTEND=noninteractive
 
-VERSION="${N8CODE_PROFILE_VERSION:-2026.12.09-agent-runtimes}"
+VERSION="${N8CODE_PROFILE_VERSION:-2026.12.15-hardening}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
 
+# Steady-state fast path: once this profile version is applied there is nothing
+# to do on subsequent starts. Pass --force or N8CODE_PROFILE_FORCE=1 to re-run.
+FORCE_PROFILE="${N8CODE_PROFILE_FORCE:-0}"
+case "${1:-}" in
+  --force) FORCE_PROFILE=1 ;;
+esac
+if [ "$FORCE_PROFILE" != "1" ] \
+  && [ "$(cat /etc/n8code/workspace-profile 2>/dev/null || true)" = "$VERSION" ]; then
+  exit 0
+fi
+# ---------------------------------------------------------------------------
+# Shared workspace helpers (included in workspace-inplace.sh and
+# workspace-bundles.sh by scripts/build-standalone.sh).
+# ---------------------------------------------------------------------------
+
+version_matches() {
+  local current="$1" wanted="$2"
+  [ -n "$current" ] || return 1
+  case "$current" in
+    "$wanted" | "$wanted".*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+ensure_mise() {
+  if [ -x /home/dev/.local/bin/mise ]; then
+    return 0
+  fi
+  log "installing mise for the dev user"
+  runuser -u dev -- env HOME=/home/dev SHELL=/bin/bash bash -lc \
+    'curl --proto =https --tlsv1.2 -fsSL https://mise.run | sh' >/dev/null 2>&1 || true
+  [ -x /home/dev/.local/bin/mise ]
+}
+
+ensure_uv() {
+  if [ -x /home/dev/.local/bin/uv ]; then
+    return 0
+  fi
+  log "installing uv for the dev user"
+  runuser -u dev -- env HOME=/home/dev SHELL=/bin/bash bash -lc \
+    'curl --proto =https --tlsv1.2 -fsSL https://astral.sh/uv/install.sh | sh' >/dev/null 2>&1 || true
+  [ -x /home/dev/.local/bin/uv ]
+}
+
+# Plain `apt-get update` is expensive and the profile/bundles call it from
+# several independent blocks. One successful refresh per run is enough; callers
+# that add a new repository reset N8CODE_APT_UPDATED=0 first.
+apt_update_once() {
+  if [ "${N8CODE_APT_UPDATED:-0}" = "1" ]; then
+    return 0
+  fi
+  apt-get update -qq >/dev/null 2>&1 || return 1
+  N8CODE_APT_UPDATED=1
+  return 0
+}
+
+apt_install_quiet() {
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@" >/dev/null 2>&1
+}
 # ---------------------------------------------------------------------------
 # Project metadata: one-time migration from the pre-rename folder
 # ---------------------------------------------------------------------------
@@ -31,12 +90,15 @@ log() { printf '[n8code-profile] %s\n' "$*"; }
 # .n8code before any project bootstrap or environment apply runs. If both
 # folders exist, merge without overwriting the newer .n8code files.
 if [ -d /home/dev/workspace ]; then
-  for project_dir in /home/dev/workspace/*; do
-    [ -d "$project_dir" ] || continue
+  while IFS= read -r -d '' project_dir; do
     legacy_meta="$project_dir/.cloud9"
     [ -d "$legacy_meta" ] || continue
-    mkdir -p "$project_dir/.n8code"
-    cp -an "$legacy_meta/." "$project_dir/.n8code/" 2>/dev/null || true
+    mkdir -p "$project_dir/.n8code" || continue
+    # Never delete the old folder unless the copy actually succeeded.
+    if ! cp -an "$legacy_meta/." "$project_dir/.n8code/" 2>/dev/null; then
+      log "warning: could not copy legacy metadata in $(basename "$project_dir"); leaving .cloud9 in place"
+      continue
+    fi
     rm -rf "$legacy_meta"
     if [ -f "$project_dir/.n8code/project.json" ]; then
       sed -i 's/cloud9-/n8code-/g; s/cloud9-shared/n8code-shared/g' \
@@ -50,9 +112,8 @@ if [ -d /home/dev/workspace ]; then
     fi
     chown -R dev:dev "$project_dir/.n8code" 2>/dev/null || true
     log "migrated project metadata in $(basename "$project_dir") to .n8code"
-  done
+  done < <(find /home/dev/workspace -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null)
 fi
-
 # ---------------------------------------------------------------------------
 # Agent CLIs: installed on demand, never baked into the image
 # ---------------------------------------------------------------------------
@@ -81,7 +142,7 @@ command -v python3 >/dev/null 2>&1 || need_agent_runtimes=1
 command -v pipx >/dev/null 2>&1 || need_agent_runtimes=1
 if [ "$need_agent_runtimes" = "1" ]; then
   log "repairing the agent runtime packages (node/npm/git/curl/python3/pipx)"
-  if apt-get update -qq >/dev/null 2>&1; then
+  if apt_update_once; then
     apt-get install -y --no-install-recommends git curl python3 python3-pip pipx >/dev/null 2>&1 \
       || log "warning: could not install one of the agent runtime packages"
   else
@@ -91,12 +152,7 @@ if [ "$need_agent_runtimes" = "1" ]; then
     log "warning: node/npm are missing; npm-based agents cannot install"
   fi
 fi
-if ! test -x /home/dev/.local/bin/uv; then
-  log "installing uv for the dev user"
-  runuser -u dev -- env HOME=/home/dev SHELL=/bin/bash \
-    bash -lc 'curl -LsSf https://astral.sh/uv/install.sh | sh' >/dev/null 2>&1 \
-    || log "warning: uv install failed; uv-based agents cannot install"
-fi
+ensure_uv || log "warning: uv install failed; uv-based agents cannot install"
 if test -x /home/dev/.local/bin/uv && ! test -e /usr/local/bin/uv; then
   ln -sf /home/dev/.local/bin/uv /usr/local/bin/uv
 fi
@@ -117,17 +173,16 @@ command -v restic >/dev/null 2>&1 || need_backup_packages=1
 command -v sshpass >/dev/null 2>&1 || need_backup_packages=1
 if [ "$need_backup_packages" = "1" ]; then
   log "installing the workspace backup runtime (restic, sshpass)"
-  if apt-get update -qq >/dev/null 2>&1; then
+  if apt_update_once; then
     apt-get install -y --no-install-recommends restic sshpass >/dev/null 2>&1 \
       || log "warning: could not install restic/sshpass; backups stay unavailable"
   else
     log "warning: apt update failed; backups stay unavailable"
   fi
 fi
-if [ -s /tmp/n8code-backup ]; then
-  install -m 0755 /tmp/n8code-backup /usr/local/bin/n8code-backup
-  rm -f /tmp/n8code-backup
-fi
+# The backup helper is installed by the image bake and pushed by the control
+# plane directly to /usr/local/bin/n8code-backup. Never trust a copy staged in
+# world-writable /tmp: any workspace user could plant one for root to execute.
 if [ -x /usr/local/bin/n8code-backup ] && command -v restic >/dev/null 2>&1; then
   log "workspace backup helper ready"
 fi
@@ -281,7 +336,6 @@ N8CODE_DESKTOP_TERMINAL=xfce4-terminal
 N8CODE_DESKTOP_CONF
   chmod 0644 /etc/n8code/desktop.conf
 fi
-
 # ---------------------------------------------------------------------------
 # Desktop terminal choice: XFCE Terminal, XTerm or rxvt-unicode
 # ---------------------------------------------------------------------------
@@ -296,7 +350,7 @@ if [ "$(cat /etc/n8code/desktop-terminal-profile 2>/dev/null || true)" != "$DESK
   command -v xterm >/dev/null 2>&1 || terminal_packages+=(xterm)
   command -v urxvt >/dev/null 2>&1 || terminal_packages+=(rxvt-unicode)
   if [ "${#terminal_packages[@]}" -gt 0 ]; then
-    apt-get update || true
+    apt_update_once || true
     apt-get install -y --no-install-recommends "${terminal_packages[@]}" || true
   fi
 
@@ -409,7 +463,6 @@ chmod 0644 /etc/tmux.conf 2>/dev/null || true
 if command -v kasmvncpasswd >/dev/null 2>&1 && id -u dev >/dev/null 2>&1; then
   printf 'n8codevnc\nn8codevnc\n' | runuser -u dev -- env HOME=/home/dev kasmvncpasswd -u dev -w || true
 fi
-
 # ---------------------------------------------------------------------------
 # xfdesktop keeper: the wallpaper/desktop-icons process can exit when KasmVNC
 # resizes the X screen; XFCE does not always restart it.
@@ -439,7 +492,6 @@ while true; do
 done
 N8CODE_XFDESKTOP
 chmod 0755 /usr/local/bin/n8code-xfdesktop
-
 # ---------------------------------------------------------------------------
 # systemd units: no artificial task cap, keeper enabled on demand
 # ---------------------------------------------------------------------------
@@ -569,7 +621,6 @@ if command -v loginctl >/dev/null 2>&1; then
     done
   done <<< "$(loginctl list-users --no-legend 2>/dev/null)"
 fi
-
 # ---------------------------------------------------------------------------
 # Default XFCE wallpaper: without xfdesktop the X root is a flat colour, which
 # is what made the desktop look like it had no background image.
@@ -610,7 +661,6 @@ if [ ! -f /home/dev/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml ]
 N8CODE_DESKTOP_XML
   chown dev:dev /home/dev/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml 2>/dev/null || true
 fi
-
 # light-locker locks the screen when the KasmVNC client disconnects and adds a
 # black overlay. Remove it from the session.
 if id -u dev >/dev/null 2>&1; then
@@ -629,10 +679,20 @@ rm -f /etc/systemd/system/n8code-novnc.service /etc/systemd/system/cloud9-novnc.
 systemctl daemon-reload
 # One apt transaction for every removed desktop method, including the
 # tigervnc/xorgxrdp/python-novnc packages the old metapackages left behind.
-apt-get purge -y light-locker \
-  novnc websockify x11vnc xrdp python3-novnc python3-websockify \
-  xorgxrdp pipewire-module-xrdp libpipewire-0.3-modules-xrdp \
-  tigervnc-standalone-server tigervnc-common tigervnc-tools >/dev/null 2>&1 || true
+# Only run it when at least one of them is actually installed.
+if [ "$(cat /etc/n8code/desktop-legacy-cleanup 2>/dev/null || true)" != "1" ]; then
+  legacy_packages=""
+  for pkg in light-locker novnc websockify x11vnc xrdp python3-novnc \
+    python3-websockify xorgxrdp pipewire-module-xrdp libpipewire-0.3-modules-xrdp \
+    tigervnc-standalone-server tigervnc-common tigervnc-tools; do
+    dpkg -s "$pkg" >/dev/null 2>&1 && legacy_packages="$legacy_packages $pkg"
+  done
+  if [ -n "$legacy_packages" ]; then
+    # shellcheck disable=SC2086
+    apt-get purge -y $legacy_packages >/dev/null 2>&1 || true
+  fi
+  printf '1\n' > /etc/n8code/desktop-legacy-cleanup 2>/dev/null || true
+fi
 rm -rf /usr/share/novnc
 
 # ---------------------------------------------------------------------------
@@ -661,18 +721,19 @@ systemctl daemon-reload
 
 # Keep the session launcher out of boot; the app starts it explicitly.
 systemctl disable n8code-kasmvnc n8code-xfdesktop n8code-opencode 2>/dev/null || true
-
 # ---------------------------------------------------------------------------
 # Logging: journald only, volatile, small
 # ---------------------------------------------------------------------------
 install -d -m 0755 /etc/systemd/journald.conf.d
-cat > /etc/systemd/journald.conf.d/99-n8code-lean.conf <<'JOURNALD'
+journald_conf=/etc/systemd/journald.conf.d/99-n8code-lean.conf
+if [ ! -f "$journald_conf" ] || ! grep -qx 'Storage=volatile' "$journald_conf" 2>/dev/null; then
+  cat > "$journald_conf" <<'JOURNALD'
 [Journal]
 Storage=volatile
 RuntimeMaxUse=32M
 JOURNALD
-systemctl restart systemd-journald 2>/dev/null || true
-
+  systemctl restart systemd-journald 2>/dev/null || true
+fi
 # ---------------------------------------------------------------------------
 # Desktop extras: hide Evolution's alarm/source registry autostart
 # ---------------------------------------------------------------------------
@@ -697,7 +758,6 @@ EVOLUTION
   pkill -u dev -f evolution-source-registry 2>/dev/null || true
   pkill -u dev -f evolution-calendar-factory 2>/dev/null || true
 fi
-
 # ---------------------------------------------------------------------------
 # Desktop browser: Firefox (Mozilla deb) + a display-aware xdg-open
 # ---------------------------------------------------------------------------
@@ -752,7 +812,7 @@ remove_snap_firefox() {
 install_n8code_browser() {
   install -d -m 0755 /etc/apt/keyrings
   if [ ! -s /etc/apt/keyrings/packages.mozilla.org.asc ]; then
-    curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg \
+    curl --proto '=https' --tlsv1.2 -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg \
       -o /etc/apt/keyrings/packages.mozilla.org.asc || return 1
   fi
   cat > /etc/apt/sources.list.d/mozilla.list <<'MOZILLA_REPO'
@@ -764,7 +824,8 @@ Pin: origin packages.mozilla.org
 Pin-Priority: 1000
 MOZILLA_PIN
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update || return 1
+  N8CODE_APT_UPDATED=0
+  apt_update_once || return 1
   remove_snap_firefox || return 1
   # The epoch on Ubuntu's 1:1snap1 package makes it look newer than Mozilla's
   # 161.0.1~build1; --allow-downgrades makes the replacement reliable.
@@ -886,7 +947,6 @@ elif id -u dev >/dev/null 2>&1 && [ -f /usr/share/applications/google-chrome.des
       google-chrome.desktop >/dev/null 2>&1 || true
   fi
 fi
-
 # ---------------------------------------------------------------------------
 # Services that are not useful in a N8code workspace
 # ---------------------------------------------------------------------------
@@ -951,7 +1011,6 @@ if /usr/sbin/sshd -t >/dev/null 2>&1; then
 else
   log "sshd config validation failed; leaving the running sshd untouched"
 fi
-
 # ---------------------------------------------------------------------------
 # Restart the desktop only if it is already running, so the new KasmVNC
 # HTTP/password/geometry settings take effect. The start hook applies this
@@ -967,7 +1026,6 @@ if systemctl is-active --quiet n8code-kasmvnc 2>/dev/null; then
   done
   systemctl restart n8code-xfdesktop 2>/dev/null || true
 fi
-
 # ---------------------------------------------------------------------------
 # Developer toolchains: mise + uv
 # ---------------------------------------------------------------------------
@@ -976,14 +1034,8 @@ fi
 # uv manages Python dependencies. Both live under /home/dev so the workspace
 # disk keeps the download cache across stop and start.
 if id -u dev >/dev/null 2>&1; then
-  if [ ! -x /home/dev/.local/bin/mise ]; then
-    runuser -u dev -- env HOME=/home/dev bash -lc 'curl -fsSL https://mise.run | sh' >/dev/null 2>&1 \
-      || log "mise install failed; project setup retries it on demand"
-  fi
-  if [ ! -x /home/dev/.local/bin/uv ]; then
-    runuser -u dev -- env HOME=/home/dev bash -lc 'curl -LsSf https://astral.sh/uv/install.sh | sh' >/dev/null 2>&1 \
-      || log "uv install failed; project setup retries it on demand"
-  fi
+  ensure_mise || log "mise install failed; project setup retries it on demand"
+  ensure_uv || log "uv install failed; project setup retries it on demand"
   cat > /etc/profile.d/n8code-devtools.sh <<'N8CODE_DEVTOOLS'
 # mise shims resolve per-project runtime versions; uv lives next to mise.
 if [ "$(id -un 2>/dev/null)" = "dev" ]; then
@@ -1013,7 +1065,6 @@ N8CODE_PATH
     chown dev:dev /home/dev/.bashrc
   fi
 fi
-
 # ---------------------------------------------------------------------------
 # Record the profile version and install this script for future bootstraps
 # ---------------------------------------------------------------------------

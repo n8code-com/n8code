@@ -106,19 +106,26 @@ mount -o remount,rw /proc/sys 2>/dev/null ||
 
 daemon_json=/etc/docker/daemon.json
 
+write_daemon_json() {
+  local tmp
+  tmp="$(mktemp "${daemon_json}.XXXXXX")"
+  cat >"$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$daemon_json" || { rm -f "$tmp"; fail "could not write $daemon_json"; }
+}
+
 if [ -f "$daemon_json" ]; then
   if command -v jq >/dev/null 2>&1; then
     if ! jq -e '.experimental == true' "$daemon_json" >/dev/null 2>&1; then
       updated="$(jq '. + {"experimental": true}' "$daemon_json")" ||
         fail "$daemon_json is not valid JSON"
-      printf '%s\n' "$updated" >"$daemon_json" || fail "could not write $daemon_json"
+      printf '%s\n' "$updated" | write_daemon_json
     fi
   elif ! grep -Eq '"experimental"[[:space:]]*:[[:space:]]*true' "$daemon_json"; then
     fail "$daemon_json does not enable experimental features and jq is unavailable"
   fi
 else
-  printf '{\n  "experimental": true\n}\n' >"$daemon_json" ||
-    fail "could not write $daemon_json"
+  printf '{\n  "experimental": true\n}\n' | write_daemon_json
 fi
 
 marker=/etc/n8code/docker-experimental

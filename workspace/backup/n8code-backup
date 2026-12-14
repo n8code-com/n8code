@@ -88,6 +88,17 @@ case "$KIND" in
       echo "The SFTP destination is missing its host or user" >&2
       exit 2
     fi
+    # These values are passed to ssh (and through restic's sftp.command shell
+    # string). Reject option injection and shell syntax up front.
+    case "$HOST" in
+      -*|*[!A-Za-z0-9._:\[\]-]*) echo "The SFTP host is not valid" >&2; exit 2 ;;
+    esac
+    case "$USER_NAME" in
+      -*|*[!A-Za-z0-9._-]*) echo "The SFTP user is not valid" >&2; exit 2 ;;
+    esac
+    case "$PORT" in
+      ""|*[!0-9]*) echo "The SFTP port is not valid" >&2; exit 2 ;;
+    esac
     SSH_ARGS=(
       -p "$PORT"
       -o ConnectTimeout=15
@@ -129,15 +140,21 @@ case "$KIND" in
       exit 2
     fi
     SSH_ARGS+=("$USER_NAME@$HOST")
+    # restic runs the sftp.command string through a shell, so quote every
+    # argument instead of joining with spaces.
+    SSH_ARGS_QUOTED=""
+    for ssh_arg in "${SSH_ARGS[@]}"; do
+      SSH_ARGS_QUOTED="${SSH_ARGS_QUOTED} $(printf '%q' "$ssh_arg")"
+    done
     if [ -n "$SFTP_PASSWORD" ]; then
       if ! command -v sshpass >/dev/null 2>&1; then
         echo "sshpass is required for SFTP password authentication" >&2
         exit 127
       fi
       export SSHPASS="$SFTP_PASSWORD"
-      SSH_COMMAND="sshpass -e ssh ${SSH_ARGS[*]} -s sftp"
+      SSH_COMMAND="sshpass -e ssh${SSH_ARGS_QUOTED} -s sftp"
     else
-      SSH_COMMAND="ssh ${SSH_ARGS[*]} -s sftp"
+      SSH_COMMAND="ssh${SSH_ARGS_QUOTED} -s sftp"
     fi
     RESTIC_OPTIONS+=(--option "sftp.command=$SSH_COMMAND")
     ;;
@@ -196,9 +213,16 @@ init_repo() {
 }
 
 retention_args=()
-if [ "$KEEP_DAILY" -gt 0 ] 2>/dev/null; then retention_args+=(--keep-daily "$KEEP_DAILY"); fi
-if [ "$KEEP_WEEKLY" -gt 0 ] 2>/dev/null; then retention_args+=(--keep-weekly "$KEEP_WEEKLY"); fi
-if [ "$KEEP_MONTHLY" -gt 0 ] 2>/dev/null; then retention_args+=(--keep-monthly "$KEEP_MONTHLY"); fi
+for pair in "daily:$KEEP_DAILY" "weekly:$KEEP_WEEKLY" "monthly:$KEEP_MONTHLY"; do
+  name="${pair%%:*}"
+  value="${pair#*:}"
+  case "$value" in
+    ""|*[!0-9]*) continue ;;
+  esac
+  if [ "$value" -gt 0 ]; then
+    retention_args+=("--keep-${name}" "$value")
+  fi
+done
 
 case "$COMMAND" in
   init)
@@ -237,28 +261,52 @@ case "$COMMAND" in
       echo "The restore request is incomplete" >&2
       exit 2
     fi
+    case "$SNAPSHOT_ID" in
+      ""|*[!0-9a-fA-F]*) echo "The snapshot id is not valid" >&2; exit 2 ;;
+    esac
+    # The staging folder must be a direct child of /home/dev/workspace whose
+    # name starts with .restore-. Resolve it first so `/.../.restore-../../etc`
+    # cannot escape.
     case "$TARGET" in
+      *..*) echo "Refusing to restore outside the workspace staging folder" >&2; exit 2 ;;
+    esac
+    target_real="$(realpath -m -- "$TARGET" 2>/dev/null || true)"
+    case "$target_real" in
       /home/dev/workspace/.restore-*) ;;
       *)
         echo "Refusing to restore outside the workspace staging folder" >&2
         exit 2
         ;;
     esac
+    if [ "$(dirname -- "$target_real")" != "/home/dev/workspace" ]; then
+      echo "Refusing to restore outside the workspace staging folder" >&2
+      exit 2
+    fi
+    TARGET="$target_real"
+    if [ -n "$PROJECT_SLUG" ]; then
+      case "$PROJECT_SLUG" in
+        ""|.*|*..*|*[!A-Za-z0-9._-]*) echo "The project slug is not valid" >&2; exit 2 ;;
+      esac
+    fi
     "${RESTIC[@]}" restore "$SNAPSHOT_ID" --target "$TARGET" --include "$INCLUDE"
     if [ -n "$PROJECT_SLUG" ]; then
       src="$TARGET/home/dev/workspace/$PROJECT_SLUG"
       dest="$TARGET/$PROJECT_SLUG"
+      case "$dest" in
+        "$TARGET"/*) ;;
+        *) echo "Refusing to restore outside the workspace staging folder" >&2; exit 2 ;;
+      esac
       if [ -d "$src" ]; then
-        rm -rf "$dest"
-        mkdir -p "$dest"
+        rm -rf -- "$dest"
+        mkdir -p -- "$dest"
         cp -a "$src/." "$dest/"
-        rm -rf "$TARGET/home"
+        rm -rf -- "$TARGET/home"
       fi
       chown -R dev:dev "$TARGET" 2>/dev/null || true
-      printf '{"message_type":"n8code","event":"restored","path":"%s"}\n' "$dest"
+      jq -cn --arg path "$dest" '{message_type:"n8code",event:"restored",path:$path}'
     else
       chown -R dev:dev "$TARGET" 2>/dev/null || true
-      printf '{"message_type":"n8code","event":"restored","path":"%s"}\n' "$TARGET"
+      jq -cn --arg path "$TARGET" '{message_type:"n8code",event:"restored",path:$path}'
     fi
     ;;
   forget)
