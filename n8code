@@ -182,11 +182,18 @@ run_update() {
   sha="$(jq -r '.sha256 // empty' <<<"$manifest")"
   url="$(jq -r '.url // empty' <<<"$manifest")"
   size="$(jq -r '.sizeBytes // 0' <<<"$manifest")"
-  [ -n "$version" ] && [ -n "$fingerprint" ] && [ -n "$sha" ] && [ -n "$url" ] \
-    || fail_update "The image manifest is incomplete"
+  # A manifest with no image is a valid state: hosts installed before the first
+  # image is published still need `n8code update` for the CLI, units and profile.
+  local has_image=1
+  if [ -z "$version" ] && [ -z "$url" ]; then
+    has_image=0
+    stage_event image "No workspace image is published yet; updating the host only"
+  elif [ -z "$version" ] || [ -z "$fingerprint" ] || [ -z "$sha" ] || [ -z "$url" ]; then
+    fail_update "The image manifest is incomplete"
+  fi
   # Older control planes omit sizeBytes when they do not keep the tarball
   # locally. Ask the download URL for the total so the job does not sit at 0%.
-  if [ "${size:-0}" -le 0 ]; then
+  if [ "$has_image" = "1" ] && [ "${size:-0}" -le 0 ]; then
     size="$(curl -fsSL -r 0-0 -D - -o /dev/null "$url" 2>/dev/null \
       | tr -d '\r' \
       | awk 'tolower($1)=="content-range:" { split($2, parts, "/"); print parts[2] }' \
@@ -196,6 +203,7 @@ run_update() {
     esac
   fi
 
+  if [ "$has_image" = "1" ]; then
   local current_fp existing_alias
   current_fp="$(incus image list "$image_name" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
   # A host enrolled before the rename can still point at the legacy alias.
@@ -282,6 +290,7 @@ run_update() {
       && incus image alias list --format csv | cut -d, -f1 | grep -qx "$legacy_image_name"; then
       incus image alias delete "$legacy_image_name" >/dev/null 2>&1 || true
     fi
+  fi
   fi
 
   # Optional site/edge image. A control plane that has not published it yet
