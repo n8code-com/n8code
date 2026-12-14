@@ -45,7 +45,7 @@ UPDATE="${N8CODE_UPDATE:-0}"
 IMAGE_VERSION="${N8CODE_IMAGE_VERSION:-}"
 IMAGE_FINGERPRINT="${N8CODE_IMAGE_FINGERPRINT:-}"
 IMAGE_SHA256="${N8CODE_IMAGE_SHA256:-}"
-ENGINE_VERSION="$(jq -r '.version // empty' "$ENGINE_DIR/../engine.json" 2>/dev/null || true)"
+ENGINE_VERSION="$(git -C "$ENGINE_DIR" rev-parse HEAD 2>/dev/null || true)"
 # Host runtime without any golden image. The control plane can install the
 # workspace image later with `n8code update`, so a VPS can be prepared before a
 # verified image exists.
@@ -749,31 +749,22 @@ incus image list --format csv -c l,f 2>/dev/null \
 # ---------------------------------------------------------------------------
 # Site runtime image, profile and per-host edge router
 # ---------------------------------------------------------------------------
-# These are optional on a host update: a control plane that has not published
-# the site image yet must still be able to update workspace hosts. When the
-# image is present, the edge container and the site profile are created and
-# kept current. Per-site containers are created by the private control plane
-# from the same image.
-if [ -n "$SITE_IMAGE_FILE" ] && [ -f "$SITE_IMAGE_FILE" ]; then
-  CURRENT_SITE_FP="$(incus image list "$SITE_IMAGE_NAME" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
-  if [ -n "$SITE_IMAGE_FINGERPRINT" ] && [ "$CURRENT_SITE_FP" = "$SITE_IMAGE_FINGERPRINT" ]; then
-    log "Site image ${SITE_IMAGE_NAME} is already installed"
+# The site runtime is built here too, from the same public checkout and its own
+# upstream packages. Nothing is downloaded as a prepared image.
+if [ "$EDGE_MODE" = "off" ]; then
+  log "Site runtime disabled (--edge-mode off)"
+elif incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAME"; then
+  log "Site image ${SITE_IMAGE_NAME} is already built"
+else
+  if [ -x "$ENGINE_DIR/scripts/site-image-bake.sh" ]; then
+    log "Building the site runtime image from source"
+    N8CODE_SITE_IMAGE="$SITE_IMAGE_NAME" \
+      bash "$ENGINE_DIR/scripts/site-image-bake.sh" >&2 \
+      || warn "Site image build failed; site hosting stays disabled on this host"
   else
-    log "Importing site image ${SITE_IMAGE_FILE}"
-    timeout 900 incus image import "$SITE_IMAGE_FILE" --alias "$SITE_IMAGE_NAME" --reuse \
-      || warn "Site image import failed; site hosting stays disabled on this host"
-    incus image show "$SITE_IMAGE_NAME" 2>/dev/null \
-      | sed 's/^expires_at:.*/expires_at: 2099-01-01T00:00:00Z/' \
-      | incus image edit "$SITE_IMAGE_NAME" >/dev/null 2>&1 || true
-  fi
-elif [ -n "$SITE_IMAGE_REMOTE" ]; then
-  if ! incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAME"; then
-    log "Copying site image from ${SITE_IMAGE_REMOTE}"
-    incus image copy "$SITE_IMAGE_REMOTE" local: --alias "$SITE_IMAGE_NAME" \
-      || warn "Could not copy the site image; site hosting stays disabled"
+    warn "site-image-bake.sh is missing; site hosting stays disabled on this host"
   fi
 fi
-
 if incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAME"; then
   SITE_IMAGE_AVAILABLE=1
   ACTUAL_SITE_FP="$(incus image list "$SITE_IMAGE_NAME" --format json | jq -r '.[0].fingerprint // empty')"

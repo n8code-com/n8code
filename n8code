@@ -23,14 +23,10 @@ KEY_PATH="/tmp/n8code-enroll.pub"
 WORK_DIR="/var/lib/n8code"
 HOST_ENV="/etc/n8code/host.env"
 INSTALLER_URL="${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}"
-# The public repo publishes the image manifest next to the scripts, so a new
-# image or installer never needs a control-plane deploy to become visible.
-MANIFEST_URL="${N8CODE_MANIFEST_URL:-https://get.n8code.com/manifest.json}"
-# Public engine (text files only). The workspace image is built from it locally.
-ENGINE_URL="${N8CODE_ENGINE_URL:-https://get.n8code.com/engine.tar.gz}"
-ENGINE_META_URL="${N8CODE_ENGINE_META:-https://get.n8code.com/engine.json}"
+# The public repository is the source of truth: the host clones it and builds
+# the workspace image from its scripts.
+REPO_URL="${N8CODE_REPO_URL:-https://github.com/n8code-com/n8code}"
 ENGINE_DIR="${N8CODE_ENGINE_DIR:-/opt/n8code/engine}"
-ENGINE_ARCHIVE="/tmp/n8code-engine.tar.gz"
 ENGINE_VERSION=""
 
 log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
@@ -115,30 +111,28 @@ run_status() {
   fi
 }
 
-# The public engine is a text-only archive: the CLI, the host installer, the
-# image build script, the workspace runtime and the version pins. The workspace
-# image itself is built here from official upstream packages, never downloaded.
+# The engine is a plain checkout of the public repository. The customer can
+# read every line and run git log on the host; nothing is downloaded as an
+# opaque artifact and the workspace image is built from this tree.
 fetch_engine() {
   install -d -m 0755 "$WORK_DIR"
-  local meta="/tmp/n8code-engine.json"
-  curl -fsSL --retry 3 --connect-timeout 20 "${ENGINE_META_URL}" -o "$meta"     || die "Could not read the engine metadata from ${ENGINE_META_URL}"
-  local version sha
-  version="$(jq -r '.version // empty' "$meta")"
-  sha="$(jq -r '.sha256 // empty' "$meta")"
-  [ -n "$sha" ] || die "The engine metadata has no sha256"
-  report runtime "Downloading the engine ${version:0:12}" 10
-  curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$ENGINE_ARCHIVE" "${ENGINE_URL}"     || die "Could not download the engine from ${ENGINE_URL}"
-  printf '%s  %s
-' "$sha" "$ENGINE_ARCHIVE" | sha256sum -c - >/dev/null 2>&1     || die "Engine checksum mismatch"
-  rm -rf "$ENGINE_DIR"
-  install -d -m 0755 "$ENGINE_DIR"
-  tar -xzf "$ENGINE_ARCHIVE" -C "$ENGINE_DIR"
-  # tar keeps the repository modes; make the entry points executable.
+  report runtime "Fetching the public engine" 10
+  if [ -d "$ENGINE_DIR/.git" ]; then
+    log "Updating the public engine checkout"
+    git -C "$ENGINE_DIR" fetch --depth 1 origin main >/dev/null 2>&1 \
+      && git -C "$ENGINE_DIR" reset --hard FETCH_HEAD >/dev/null 2>&1 \
+      || die "Could not update the engine checkout in ${ENGINE_DIR}"
+  else
+    rm -rf "$ENGINE_DIR"
+    install -d -m 0755 "$(dirname "$ENGINE_DIR")"
+    log "Cloning ${REPO_URL}"
+    git clone --depth 1 "$REPO_URL" "$ENGINE_DIR" >/dev/null 2>&1 \
+      || die "Could not clone ${REPO_URL}"
+  fi
   chmod 0755 "$ENGINE_DIR/n8code" "$ENGINE_DIR/install-host.sh" 2>/dev/null || true
-  find "$ENGINE_DIR/scripts" -name '*.sh' -exec chmod 0755 {} + 2>/dev/null || true
-  cp "$meta" "$(dirname "$ENGINE_DIR")/engine.json"
-  ENGINE_VERSION="$version"
-  log "Engine ${version:0:12} ready at ${ENGINE_DIR}"
+  find "$ENGINE_DIR/scripts" -name "*.sh" -exec chmod 0755 {} + 2>/dev/null || true
+  ENGINE_VERSION="$(git -C "$ENGINE_DIR" rev-parse HEAD 2>/dev/null || true)"
+  log "Engine ${ENGINE_VERSION:0:12} ready at ${ENGINE_DIR}"
 }
 
 run_update() {
@@ -201,21 +195,12 @@ run_update() {
     die "$message"
   }
 
-  stage_event check "Checking the published workspace image"
-  local manifest
-  manifest="$(curl -fsSL --retry 3 --connect-timeout 20 "${MANIFEST_URL}")" \
-    || fail_update "Could not read the image manifest from ${MANIFEST_URL}"
-  # The workspace image is never downloaded: it is rebuilt here from the public
-  # build script and each package's own upstream repository.
-  local version fingerprint sha url size
-  version="$(jq -r '.version // empty' <<<"$manifest" 2>/dev/null || true)"
-  fingerprint=""
-  sha=""
-  url=""
-  size=0
+  stage_event check "Starting the host update"
 
   stage_event runtime "Fetching the public engine"
   fetch_engine
+  local version="$ENGINE_VERSION"
+  local fingerprint=""
   stage_event build "Rebuilding the workspace image from official sources"
   local build_log="/var/lib/n8code/image-build.log"
   mkdir -p /var/lib/n8code
@@ -228,64 +213,6 @@ run_update() {
   local image_changed=1
   stage_event build "Workspace image rebuilt (${fingerprint:0:12})"
 
-
-  # Optional site/edge image. A control plane that has not published it yet
-  # leaves the `site` object out of the manifest, and the host stays a
-  # workspace-only host. The installer enables the edge router only when the
-  # image is present.
-  local site_image_name="${N8CODE_SITE_IMAGE:-n8code-site}"
-  local site_version site_fp site_sha site_url site_size
-  local site_edge_port="${N8CODE_SITE_EDGE_PORT:-8090}"
-  local site_tmp="/var/lib/n8code/n8code-site-update.tar.gz"
-  local site_args=()
-  site_version="$(jq -r '.site.version // empty' <<<"$manifest")"
-  site_fp="$(jq -r '.site.fingerprint // empty' <<<"$manifest")"
-  site_sha="$(jq -r '.site.sha256 // empty' <<<"$manifest")"
-  site_url="$(jq -r '.site.url // empty' <<<"$manifest")"
-  site_size="$(jq -r '.site.sizeBytes // 0' <<<"$manifest")"
-  if [ -n "$site_version" ] && [ -n "$site_fp" ] && [ -n "$site_sha" ] && [ -n "$site_url" ]; then
-    local current_site_fp existing_site_alias
-    current_site_fp="$(incus image list "$site_image_name" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
-    if [ "$current_site_fp" != "$site_fp" ]; then
-      existing_site_alias="$(image_alias_for_fingerprint "$site_fp")"
-      if [ -n "$existing_site_alias" ]; then
-        site_image_name="$existing_site_alias"
-        current_site_fp="$site_fp"
-      fi
-    fi
-    if [ "$current_site_fp" != "$site_fp" ]; then
-      stage_event site-image "Downloading site image ${site_version}"
-      if curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$site_tmp" "$site_url" \
-        && printf '%s  %s\n' "$site_sha" "$site_tmp" | sha256sum -c - >/dev/null 2>&1; then
-        if timeout 600 incus image import "$site_tmp" --alias "$site_image_name" --reuse; then
-          incus image show "$site_image_name" 2>/dev/null \
-            | sed 's/^expires_at:.*/expires_at: 2099-01-01T00:00:00Z/' \
-            | incus image edit "$site_image_name" >/dev/null 2>&1 || true
-        else
-          warn "Site image import failed; keeping the existing site runtime"
-        fi
-      else
-        warn "Site image download or checksum failed; keeping the existing site runtime"
-      fi
-      rm -f "$site_tmp"
-    else
-      stage_event site-image "Site image ${site_version} is already installed"
-    fi
-    local actual_site_fp
-    actual_site_fp="$(incus image list "$site_image_name" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
-    if [ "$actual_site_fp" = "$site_fp" ]; then
-      site_args=(
-        --site-image-name "$site_image_name"
-        --site-image-version "$site_version"
-        --site-image-fingerprint "$site_fp"
-        --site-image-sha256 "$site_sha"
-        --site-image-url "$site_url"
-        --site-edge-port "$site_edge_port"
-      )
-    else
-      warn "Site image ${site_version} is not current on this host; keeping the installed site runtime"
-    fi
-  fi
 
   local key_file="/home/${ssh_user}/.ssh/authorized_keys"
   if [ ! -s "$key_file" ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
@@ -307,7 +234,6 @@ run_update() {
     --profile "$profile_name" \
     --image-version "$version" \
     --image-fingerprint "$fingerprint" \
-    "${site_args[@]}" \
     --control-plane "$control_plane" \
     || fail_update "Host installer failed"
 
@@ -601,18 +527,18 @@ esac
 
 log "Installing n8code on ${PRETTY_NAME:-Ubuntu} ($(uname -r))"
 
-if ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then
+if ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   case "${ID:-}" in
     ubuntu|debian|linuxmint|pop)
       apt-get update
-      apt-get install -y --no-install-recommends ca-certificates curl jq coreutils ;;
+      apt-get install -y --no-install-recommends ca-certificates curl git jq coreutils ;;
     fedora|rhel|centos|almalinux|rocky|ol)
-      dnf install -y ca-certificates curl jq coreutils ;;
+      dnf install -y ca-certificates curl git jq coreutils ;;
     arch|manjaro)
-      pacman -Sy --noconfirm ca-certificates curl jq coreutils ;;
+      pacman -Sy --noconfirm ca-certificates curl git jq coreutils ;;
     *)
-      apt-get update && apt-get install -y --no-install-recommends ca-certificates curl jq coreutils ;;
+      apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git jq coreutils ;;
   esac
 fi
 
