@@ -18,6 +18,16 @@
 # is how the 2026.12.09 image ended up with a 0-byte libc.
 set -euo pipefail
 
+
+BUILD_NAME="${N8CODE_BUILD_NAME:-n8code-build}"
+ALIAS="${N8CODE_IMAGE_ALIAS:-n8code}"
+PROFILE="${N8CODE_BUILD_PROFILE:-n8code-ws}"
+POOL="${N8CODE_POOL:-fast}"
+EXPORT_PATH="${N8CODE_EXPORT_PATH:-/var/lib/n8code/n8code.tar.gz}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+VERSIONS_FILE="${N8CODE_VERSIONS_FILE:-$REPO_ROOT/versions.json}"
+
 pin() {
   local key="$1" fallback="$2"
   if [ -f "$VERSIONS_FILE" ] && command -v jq >/dev/null 2>&1; then
@@ -34,16 +44,7 @@ PIN_PYTHON="$(pin python 3.12)"
 PIN_DOCKER="$(pin docker '5:27.5.1-1~ubuntu.24.04~noble')"
 PIN_CONTAINERD="$(pin containerd 1.7.27-1)"
 PIN_CRIU="$(pin criu 4.3)"
-
 BASE_IMAGE="${N8CODE_BASE_IMAGE:-images:ubuntu/${PIN_UBUNTU}}"
-BUILD_NAME="${N8CODE_BUILD_NAME:-n8code-build}"
-ALIAS="${N8CODE_IMAGE_ALIAS:-n8code}"
-PROFILE="${N8CODE_BUILD_PROFILE:-n8code-ws}"
-POOL="${N8CODE_POOL:-fast}"
-EXPORT_PATH="${N8CODE_EXPORT_PATH:-/var/lib/n8code/n8code.tar.gz}"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSIONS_FILE="${N8CODE_VERSIONS_FILE:-$REPO_ROOT/versions.json}"
 
 log() { printf '\n\033[1;34m[n8code-build]\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m[n8code-build]\033[0m %s\n' "$*" >&2; }
