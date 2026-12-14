@@ -60,7 +60,8 @@ usage() {
   cat <<'EOF'
 Usage:
   n8code install --enroll TOKEN   Enroll and install this server
-  n8code update                   Download the current image and re-apply the host
+  n8code update [--scope X]       Update the host, the image and/or the workspaces
+                                  X = host | image (default) | all
   n8code uninstall                Remove everything n8code installed on this host
   n8code enable-updates           Allow the key-only host user to run updates
   n8code status                   Show the installed image/profile/user
@@ -138,6 +139,22 @@ fetch_engine() {
 }
 
 run_update() {
+  # Update modules: `host` re-applies the host only, `image` also rebuilds the
+  # workspace image (default), `all` also moves every workspace onto it.
+  local scope="image"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --scope) scope="${2:-image}"; shift 2 ;;
+      --scope=*) scope="${1#*=}"; shift ;;
+      --host-only) scope="host"; shift ;;
+      --all) scope="all"; shift ;;
+      *) shift ;;
+    esac
+  done
+  case "$scope" in
+    host|image|all) ;;
+    *) die "Unknown --scope '${scope}' (use host, image or all)" ;;
+  esac
   local host_env
   host_env="$(find_host_env)"
   if [ -f "$host_env" ]; then
@@ -206,7 +223,10 @@ run_update() {
   local host_image_version="${N8CODE_IMAGE_VERSION:-}"
   local image_alias_present=0
   incus image alias list --format csv | cut -d, -f1 | grep -qx "$image_name" && image_alias_present=1
-  if [ "$image_alias_present" = "1" ] && [ -n "$IMAGE_VERSION_REPO" ]     && [ "$host_image_version" = "$IMAGE_VERSION_REPO" ]; then
+  if [ "$scope" = "host" ]; then
+    stage_event build "Host-only update: keeping workspace image ${host_image_version:-current}"
+    local image_changed=0
+  elif [ "$image_alias_present" = "1" ] && [ -n "$IMAGE_VERSION_REPO" ]     && [ "$host_image_version" = "$IMAGE_VERSION_REPO" ]; then
     stage_event build "Workspace image ${IMAGE_VERSION_REPO} is already built; skipping"
     local image_changed=0
   else
@@ -220,8 +240,10 @@ run_update() {
     local image_changed=1
   fi
   fingerprint="$(incus image alias list --format csv | awk -F, -v n="$image_name" '$1==n{print $2; exit}')"
-  [ -n "$fingerprint" ] || fail_update "The image build did not publish ${image_name}"
-  stage_event build "Workspace image ${IMAGE_VERSION_REPO:-ready} (${fingerprint:0:12})"
+  if [ "$scope" != "host" ]; then
+    [ -n "$fingerprint" ] || fail_update "The image build did not publish ${image_name}"
+    stage_event build "Workspace image ${IMAGE_VERSION_REPO:-ready} (${fingerprint:0:12})"
+  fi
 
 
   local key_file="/home/${ssh_user}/.ssh/authorized_keys"
@@ -247,9 +269,34 @@ run_update() {
     --control-plane "$control_plane" \
     || fail_update "Host installer failed"
 
-  # Updates are host-level only. Running workspaces keep their rootfs and are
-  # updated by the control plane's workspace profile on their next start; this
-  # command never writes into a running workspace.
+  # Optional third module: move every workspace onto the new image. The rootfs
+  # is replaced, so this only touches workspaces whose data lives in a custom
+  # volume (ws-<id>-data); anything else is skipped with a clear message.
+  if [ "$scope" = "all" ]; then
+    local rebuilt=0 skipped=0
+    for ws in $(incus list --format csv -c n | cut -d, -f1 | grep '^ws-' || true); do
+      if incus config device get "$ws" data path >/dev/null 2>&1; then
+        stage_event workspaces "Rebuilding ${ws} onto ${IMAGE_VERSION_REPO:-the new image}"
+        incus stop "$ws" >/dev/null 2>&1 || true
+        if incus rebuild "$image_name" "$ws" --force >/dev/null 2>&1; then
+          incus start "$ws" >/dev/null 2>&1 || warn "Could not start ${ws}"
+          rebuilt=$((rebuilt + 1))
+        else
+          warn "Could not rebuild ${ws}; starting it on the old rootfs"
+          incus start "$ws" >/dev/null 2>&1 || true
+          skipped=$((skipped + 1))
+        fi
+      else
+        warn "${ws} keeps its rootfs: no data volume (migrate it first)"
+        skipped=$((skipped + 1))
+      fi
+    done
+    stage_event workspaces "Workspaces rebuilt=${rebuilt} skipped=${skipped}"
+  fi
+
+  # Host updates never write into a workspace rootfs. Running workspaces keep
+  # their rootfs unless --scope all rebuilt them above; profile changes reach
+  # them on their next start.
   progress_event done 100 0 0 0 0
   if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
     printf '%s\n' "$(jq -cn --arg version "$version" \

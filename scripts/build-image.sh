@@ -126,6 +126,7 @@ done
 inside true >/dev/null 2>&1 || die "The build container did not start"
 
 inside bash -lc 'cloud-init status --wait >/dev/null 2>&1 || true; mkdir -p /run/lock'
+incus config device add "$BUILD_NAME" aptcache disk "source=${APT_CACHE_DIR}" path=/var/cache/apt/archives 2>/dev/null || true
 inside bash -lc 'export DEBIAN_FRONTEND=noninteractive; apt-get update'
 
 # ---------------------------------------------------------------------------
@@ -239,9 +240,10 @@ inside bash /tmp/workspace-inplace.sh
 log "Cleaning build leftovers"
 inside bash -lc '
 set -e
-rm -rf /root/.local/share/pipx /home/dev/.cache /var/cache/apt/archives/*.deb
+rm -rf /root/.local/share/pipx /home/dev/.cache
+# Keep /var/cache/apt/archives: it is the host's shared .deb cache.
 rm -rf /home/dev/.n8code/history
-apt-get clean
+rm -rf /var/lib/apt/lists/* /tmp/*.deb
 systemctl stop n8code-history.service 2>/dev/null || true
 find /var/log -type f -exec truncate -s 0 {} \; 2>/dev/null || true
 rm -f /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend
