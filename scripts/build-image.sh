@@ -237,6 +237,13 @@ inside bash /tmp/workspace-inplace.sh
 # ---------------------------------------------------------------------------
 # Clean up before publish
 # ---------------------------------------------------------------------------
+# Record the pins inside the image so the control plane can show what an update
+# changes without guessing.
+if [ -f "$VERSIONS_FILE" ]; then
+  inside bash -lc "mkdir -p /etc/n8code"
+  incus file push "$VERSIONS_FILE" "$BUILD_NAME/etc/n8code/versions.json"
+fi
+
 log "Cleaning build leftovers"
 inside bash -lc '
 set -e
