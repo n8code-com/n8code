@@ -93,6 +93,8 @@ verify_image() {
   check "uv installed" 'test -x /home/dev/.local/bin/uv'
   check "mise installed" 'test -x /home/dev/.local/bin/mise'
   check "git installed" 'git --version'
+  # Per-project agent isolation and member tenancy apply POSIX ACLs.
+  check "setfacl installed" 'command -v setfacl'
   check "docker installed" 'docker --version'
   check "criu matches ${PIN_CRIU}" "criu --version | grep -q '${PIN_CRIU}'"
   check "workspace profile helper" 'test -x /usr/local/bin/n8code-workspace-profile'
@@ -151,7 +153,7 @@ apt-get install -y --no-install-recommends \
   git curl wget unzip zip jq ca-certificates gnupg lsb-release \
   python3 python3-venv python3-pip pipx \
   ripgrep fd-find htop tmux zsh restic sshpass \
-  util-linux iptables iproute2 openssh-server sudo \
+  util-linux iptables iproute2 openssh-server sudo acl \
   build-essential
 '
 
