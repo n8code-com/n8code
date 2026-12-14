@@ -203,6 +203,7 @@ run_update() {
     esac
   fi
 
+  local image_changed=0
   if [ "$has_image" = "1" ]; then
   local current_fp existing_alias
   current_fp="$(incus image list "$image_name" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
@@ -217,7 +218,6 @@ run_update() {
       current_fp="$fingerprint"
     fi
   fi
-  local image_changed=0
   if [ "$current_fp" = "$fingerprint" ]; then
     stage_event image "Image ${version} is already installed"
   else
