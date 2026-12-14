@@ -836,12 +836,22 @@ if incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAM
       log "Creating ${EDGE_CONTAINER} from ${SITE_IMAGE_NAME} (${EDGE_MODE} mode)"
       create_instance_from_image "$SITE_IMAGE_NAME" "$EDGE_CONTAINER" "$SITE_PROFILE" \
         || die "Could not create ${EDGE_CONTAINER}"
-      incus config set "$EDGE_CONTAINER" boot.autostart=true
-      incus config set "$EDGE_CONTAINER" user.n8code.role=edge
-      incus config set "$EDGE_CONTAINER" user.n8code.site_image_fingerprint "$SITE_IMAGE_FINGERPRINT"
+      # The create helper returns as soon as the instance exists, but Incus can
+      # still be committing the create operation. Wait before touching config
+      # or starting it, otherwise the first call fails with "Instance is busy".
+      for _ in $(seq 1 60); do
+        incus config show "$EDGE_CONTAINER" >/dev/null 2>&1 && break
+        sleep 2
+      done
+      incus config set "$EDGE_CONTAINER" boot.autostart=true >/dev/null 2>&1         || warn "Could not mark ${EDGE_CONTAINER} for autostart"
+      incus config set "$EDGE_CONTAINER" user.n8code.role=edge >/dev/null 2>&1 || true
+      incus config set "$EDGE_CONTAINER" user.n8code.site_image_fingerprint "$SITE_IMAGE_FINGERPRINT" >/dev/null 2>&1 || true
     fi
 
-    incus start "$EDGE_CONTAINER" >/dev/null 2>&1 || true
+    for _ in $(seq 1 30); do
+      incus start "$EDGE_CONTAINER" >/dev/null 2>&1 && break
+      sleep 2
+    done
     timeout 30 incus exec "$EDGE_CONTAINER" -- systemctl is-system-running --wait >/dev/null 2>&1 || true
     if [ -s /tmp/n8code-edge-routes.json ]; then
       incus file push /tmp/n8code-edge-routes.json "$EDGE_CONTAINER/etc/n8code/routes.json" >/dev/null 2>&1 || true
