@@ -268,6 +268,31 @@ bundle_docker() {
   mark_installed docker
 }
 
+# Service bundles only pull the image once on this server. Each workspace
+# still runs its own private service container (own volume, own port) from the
+# pulled image, so teammates cannot reach another workspace's data or port.
+bundle_service() {
+  local selection="$1" base="$2" version="$3" image=""
+  case "$version" in
+    ""|*[!A-Za-z0-9._-]*) log "invalid service version: ${version}"; return 1 ;;
+  esac
+  case "$base" in
+    postgres) image="postgres:${version:-16}-alpine" ;;
+    mysql) image="mysql:${version:-8.4}" ;;
+    mongo) image="mongo:${version:-8}" ;;
+    redis) image="redis:${version:-8}-alpine" ;;
+    minio) image="minio/minio:latest" ;;
+    *) log "unknown service bundle: $base"; return 1 ;;
+  esac
+  bundle_docker || return 1
+  if is_installed "$selection" && docker image inspect "$image" >/dev/null 2>&1; then
+    return 0
+  fi
+  log "pulling $image"
+  docker pull "$image" >/dev/null 2>&1 || return 1
+  mark_installed "$selection"
+}
+
 bundle_desktop() {
   if have Xvnc && have xfce4-session; then
     mark_installed desktop
@@ -396,6 +421,7 @@ for selection in "$@"; do
     rust) bundle_rust "$selection" "${version:-1.100}" || failed="$failed $selection" ;;
     dotnet) bundle_dotnet "$selection" "${version:-11}" || failed="$failed $selection" ;;
     docker) bundle_docker || failed="$failed $selection" ;;
+    postgres|mysql|mongo|redis|minio) bundle_service "$selection" "$base" "$version" || failed="$failed $selection" ;;
     desktop) bundle_desktop || failed="$failed $selection" ;;
     firefox) bundle_firefox || failed="$failed $selection" ;;
     chrome) bundle_chrome || failed="$failed $selection" ;;
