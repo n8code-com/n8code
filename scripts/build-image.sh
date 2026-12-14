@@ -18,13 +18,32 @@
 # is how the 2026.12.09 image ended up with a 0-byte libc.
 set -euo pipefail
 
-BASE_IMAGE="${N8CODE_BASE_IMAGE:-images:ubuntu/24.04}"
+pin() {
+  local key="$1" fallback="$2"
+  if [ -f "$VERSIONS_FILE" ] && command -v jq >/dev/null 2>&1; then
+    local value
+    value="$(jq -r --arg key "$key" '.[$key] // empty' "$VERSIONS_FILE" 2>/dev/null)"
+    [ -n "$value" ] && { printf '%s' "$value"; return 0; }
+  fi
+  printf '%s' "$fallback"
+}
+
+PIN_UBUNTU="$(pin ubuntu 24.04)"
+PIN_NODE="$(pin node 22.22.1)"
+PIN_PYTHON="$(pin python 3.12)"
+PIN_DOCKER="$(pin docker '5:27.5.1-1~ubuntu.24.04~noble')"
+PIN_CONTAINERD="$(pin containerd 1.7.27-1)"
+PIN_CRIU="$(pin criu 4.3)"
+
+BASE_IMAGE="${N8CODE_BASE_IMAGE:-images:ubuntu/${PIN_UBUNTU}}"
 BUILD_NAME="${N8CODE_BUILD_NAME:-n8code-build}"
 ALIAS="${N8CODE_IMAGE_ALIAS:-n8code}"
 PROFILE="${N8CODE_BUILD_PROFILE:-n8code-ws}"
 POOL="${N8CODE_POOL:-fast}"
 EXPORT_PATH="${N8CODE_EXPORT_PATH:-/var/lib/n8code/n8code.tar.gz}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+VERSIONS_FILE="${N8CODE_VERSIONS_FILE:-$REPO_ROOT/versions.json}"
 
 log() { printf '\n\033[1;34m[n8code-build]\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m[n8code-build]\033[0m %s\n' "$*" >&2; }
@@ -58,15 +77,15 @@ verify_image() {
   check "libc is intact" 'test "$(stat -c%s /usr/lib/x86_64-linux-gnu/libc.so.6)" -gt 1000000'
   check "dpkg database is populated" 'test "$(ls /var/lib/dpkg/info | wc -l)" -gt 200'
   check "libc is loadable" 'ldd /bin/bash'
-  check "node runs" 'node -v'
+  check "node matches ${PIN_NODE}" "node -v | grep -qx 'v${PIN_NODE}'"
   check "npm runs" 'npm -v'
   check "pnpm installed" 'pnpm --version'
-  check "python runs" 'python3 -V'
+  check "python matches ${PIN_PYTHON}" "python3 -V | grep -q 'Python ${PIN_PYTHON}'"
   check "uv installed" 'test -x /home/dev/.local/bin/uv'
   check "mise installed" 'test -x /home/dev/.local/bin/mise'
   check "git installed" 'git --version'
   check "docker installed" 'docker --version'
-  check "criu installed" 'criu --version'
+  check "criu matches ${PIN_CRIU}" "criu --version | grep -q '${PIN_CRIU}'"
   check "workspace profile helper" 'test -x /usr/local/bin/n8code-workspace-profile'
   check "android bake script" 'test -x /usr/local/bin/n8code-android-bake'
   check "history helper" 'test -x /usr/local/bin/n8code-history'
@@ -129,7 +148,7 @@ inside bash -lc '
 set -e
 export DEBIAN_FRONTEND=noninteractive
 curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
-apt-get install -y nodejs
+apt-get install -y "nodejs=${PIN_NODE}-1nodesource1"
 npm install -g pnpm >/dev/null
 corepack enable || true
 '
@@ -193,7 +212,6 @@ chmod 0644 /etc/profile.d/90-n8code-tools.sh
 # Push the workspace runtime from this repository
 # ---------------------------------------------------------------------------
 log "Pushing the workspace runtime"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 [ -d "$REPO_ROOT/workspace" ] || die "workspace/ is missing next to scripts/"
 
 push "$REPO_ROOT/scripts/workspace-inplace.sh" /tmp/workspace-inplace.sh

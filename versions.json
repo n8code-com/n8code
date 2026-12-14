@@ -1,0 +1,10 @@
+{
+  "ubuntu": "24.04",
+  "node": "22.22.1",
+  "python": "3.12",
+  "docker": "5:27.5.1-1~ubuntu.24.04~noble",
+  "containerd": "1.7.27-1",
+  "criu": "4.3",
+  "incus": "zabbly-stable",
+  "notes": "Versions pinned by scripts/build-image.sh. The admin Releases page compares these with the latest upstream releases; changing a pin is a normal public-repo commit and every host rebuilds on its next `n8code update`."
+}

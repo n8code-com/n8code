@@ -19,8 +19,6 @@ CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.
 TOKEN=""
 SERVER_NAME=""
 ADMIN_CIDR=""
-IMAGE_PATH="/var/lib/n8code/n8code.tar.gz"
-INSTALLER_PATH="/tmp/n8code-install-host.sh"
 KEY_PATH="/tmp/n8code-enroll.pub"
 WORK_DIR="/var/lib/n8code"
 HOST_ENV="/etc/n8code/host.env"
@@ -28,6 +26,12 @@ INSTALLER_URL="${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}"
 # The public repo publishes the image manifest next to the scripts, so a new
 # image or installer never needs a control-plane deploy to become visible.
 MANIFEST_URL="${N8CODE_MANIFEST_URL:-https://get.n8code.com/manifest.json}"
+# Public engine (text files only). The workspace image is built from it locally.
+ENGINE_URL="${N8CODE_ENGINE_URL:-https://get.n8code.com/engine.tar.gz}"
+ENGINE_META_URL="${N8CODE_ENGINE_META:-https://get.n8code.com/engine.json}"
+ENGINE_DIR="${N8CODE_ENGINE_DIR:-/opt/n8code/engine}"
+ENGINE_ARCHIVE="/tmp/n8code-engine.tar.gz"
+ENGINE_VERSION=""
 
 log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m[n8code]\033[0m %s\n' "$*" >&2; }
@@ -126,7 +130,6 @@ run_update() {
   control_plane="${control_plane%/}"
   # Legacy alias from hosts enrolled before the regional split.
   control_plane="${control_plane/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.com}"
-  local installer_url="${N8CODE_INSTALLER_URL:-$INSTALLER_URL}"
   local update_tmp="/var/lib/n8code/n8code-update.tar.gz"
 
   [ "$(id -u)" -eq 0 ] || die "Run as root: sudo n8code update"
@@ -176,122 +179,29 @@ run_update() {
   local manifest
   manifest="$(curl -fsSL --retry 3 --connect-timeout 20 "${MANIFEST_URL}")" \
     || fail_update "Could not read the image manifest from ${MANIFEST_URL}"
+  # The workspace image is never downloaded: it is rebuilt here from the public
+  # build script and each package's own upstream repository.
   local version fingerprint sha url size
-  version="$(jq -r '.version // empty' <<<"$manifest")"
-  fingerprint="$(jq -r '.fingerprint // empty' <<<"$manifest")"
-  sha="$(jq -r '.sha256 // empty' <<<"$manifest")"
-  url="$(jq -r '.url // empty' <<<"$manifest")"
-  size="$(jq -r '.sizeBytes // 0' <<<"$manifest")"
-  # A manifest with no image is a valid state: hosts installed before the first
-  # image is published still need `n8code update` for the CLI, units and profile.
-  local has_image=1
-  if [ -z "$version" ] && [ -z "$url" ]; then
-    has_image=0
-    stage_event image "No workspace image is published yet; updating the host only"
-  elif [ -z "$version" ] || [ -z "$fingerprint" ] || [ -z "$sha" ] || [ -z "$url" ]; then
-    fail_update "The image manifest is incomplete"
-  fi
-  # Older control planes omit sizeBytes when they do not keep the tarball
-  # locally. Ask the download URL for the total so the job does not sit at 0%.
-  if [ "$has_image" = "1" ] && [ "${size:-0}" -le 0 ]; then
-    size="$(curl -fsSL -r 0-0 -D - -o /dev/null "$url" 2>/dev/null \
-      | tr -d '\r' \
-      | awk 'tolower($1)=="content-range:" { split($2, parts, "/"); print parts[2] }' \
-      | tail -1)"
-    case "$size" in
-      ''|*[!0-9]*) size=0 ;;
-    esac
-  fi
+  version="$(jq -r '.version // empty' <<<"$manifest" 2>/dev/null || true)"
+  fingerprint=""
+  sha=""
+  url=""
+  size=0
 
-  local image_changed=0
-  if [ "$has_image" = "1" ]; then
-  local current_fp existing_alias
-  current_fp="$(incus image list "$image_name" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
-  # A host enrolled before the rename can still point at the legacy alias.
-  # When the published fingerprint already exists under another alias, adopt
-  # that alias instead of importing a duplicate image (Incus rejects a
-  # fingerprint that is already present, regardless of the alias name).
-  if [ "$current_fp" != "$fingerprint" ]; then
-    existing_alias="$(image_alias_for_fingerprint "$fingerprint")"
-    if [ -n "$existing_alias" ]; then
-      image_name="$existing_alias"
-      current_fp="$fingerprint"
-    fi
+  stage_event runtime "Fetching the public engine"
+  fetch_engine
+  stage_event build "Rebuilding the workspace image from official sources"
+  local build_log="/var/lib/n8code/image-build.log"
+  mkdir -p /var/lib/n8code
+  if ! N8CODE_IMAGE_ALIAS="$image_name" N8CODE_EXPORT_PATH=""        bash "${ENGINE_DIR}/scripts/build-image.sh" >"$build_log" 2>&1; then
+    tail -n 40 "$build_log" >&2 || true
+    fail_update "Image build failed; see ${build_log}"
   fi
-  if [ "$current_fp" = "$fingerprint" ]; then
-    stage_event image "Image ${version} is already installed"
-  else
-    image_changed=1
-    stage_event download "Downloading image ${version}"
-    rm -f "$update_tmp"
-    curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$update_tmp" "$url" &
-    local pid=$!
-    local last_done=0
-    local last_time
-    local now elapsed delta speed percent eta done
-    last_time="$(date +%s)"
-    while kill -0 "$pid" 2>/dev/null; do
-      done="$(stat -c%s "$update_tmp" 2>/dev/null || echo 0)"
-      now="$(date +%s)"
-      elapsed=$((now - last_time))
-      [ "$elapsed" -lt 1 ] && elapsed=1
-      delta=$((done - last_done))
-      [ "$delta" -lt 0 ] && delta=0
-      speed=$((delta / elapsed))
-      [ "$speed" -lt 1 ] && speed=1
-      if [ "${size:-0}" -gt 0 ]; then
-        percent=$((done * 100 / size))
-        [ "$percent" -gt 100 ] && percent=100
-        eta=$(((size - done) / speed))
-      else
-        percent=0
-        eta=0
-      fi
-      progress_event download "$percent" "$done" "$size" "$speed" "$eta"
-      last_done=$done
-      last_time=$now
-      sleep 1
-    done
-    if ! wait "$pid"; then
-      rm -f "$update_tmp"
-      fail_update "Image download failed"
-    fi
-    progress_event download 100 "$size" "$size" 0 0
-    stage_event verify "Verifying image ${version}"
-    printf '%s  %s\n' "$sha" "$update_tmp" | sha256sum -c - >/dev/null 2>&1 \
-      || { rm -f "$update_tmp"; fail_update "Image checksum mismatch"; }
-    stage_event import "Importing image ${version}"
-    # A host created before the pool growth can have less free pool space than
-    # the image needs. The checksum is already verified, so deleting the
-    # previous image is safe: containers keep their own rootfs volumes.
-    local pool_name pool_mount free_kb image_kb
-    pool_name="$(incus profile device get "$profile_name" root pool 2>/dev/null || echo fast)"
-    pool_mount="/var/lib/incus/storage-pools/${pool_name}"
-    if [ -d "$pool_mount" ]; then
-      free_kb="$(df -Pk "$pool_mount" | awk 'NR==2 {print $4}')"
-      image_kb=$(( $(stat -c%s "$update_tmp") / 1024 ))
-      if [ "$free_kb" -lt $(( image_kb + 524288 )) ] \
-        && incus image alias list --format csv | cut -d, -f1 | grep -qx "$image_name"; then
-        stage_event import "Freeing space: removing the previous ${image_name} image"
-        incus image delete "$image_name" 2>/dev/null \
-          || warn "Could not remove the previous image; the import may fail"
-      fi
-    fi
-    timeout 900 incus image import "$update_tmp" --alias "$image_name" --reuse \
-      || { rm -f "$update_tmp"; fail_update "Image import failed"; }
-    incus image show "$image_name" \
-      | sed 's/^expires_at:.*/expires_at: 2099-01-01T00:00:00Z/' \
-      | incus image edit "$image_name" >/dev/null 2>&1 || true
-    rm -f "$update_tmp"
-    current_fp="$(incus image list "$image_name" --format json | jq -r '.[0].fingerprint // empty')"
-    [ "$current_fp" = "$fingerprint" ] \
-      || fail_update "The imported image does not match the manifest"
-    if [ "$image_name" != "$legacy_image_name" ] \
-      && incus image alias list --format csv | cut -d, -f1 | grep -qx "$legacy_image_name"; then
-      incus image alias delete "$legacy_image_name" >/dev/null 2>&1 || true
-    fi
-  fi
-  fi
+  fingerprint="$(incus image alias list --format csv | awk -F, -v n="$image_name" '$1==n{print $2; exit}')"
+  [ -n "$fingerprint" ] || fail_update "The image build did not publish ${image_name}"
+  local image_changed=1
+  stage_event build "Workspace image rebuilt (${fingerprint:0:12})"
+
 
   # Optional site/edge image. A control plane that has not published it yet
   # leaves the `site` object out of the manifest, and the host stays a
@@ -361,32 +271,24 @@ run_update() {
   [ -s "$key_file" ] || fail_update "No SSH public key found for ${ssh_user}"
 
   stage_event host "Applying the host update"
-  local installer_path="/tmp/n8code-install-host.sh"
-  curl -fL --retry 3 --connect-timeout 20 -o "$installer_path" "$installer_url" \
-    || fail_update "Could not download the host installer"
-  chmod 0755 "$installer_path"
-  local image_args=()
-  if [ "$has_image" = "1" ]; then
-    image_args=(--image-version "$version" --image-fingerprint "$fingerprint"
-      --image-sha256 "$sha" --image-url "$url")
-  else
-    image_args=(--no-image)
-  fi
+  local installer_path="${ENGINE_DIR}/install-host.sh"
+  [ -x "$installer_path" ] || fail_update "The engine has no install-host.sh"
   bash "$installer_path" --update --yes \
     --ssh-pubkey-file "$key_file" \
     --ssh-user "$ssh_user" \
+    --engine-dir "$ENGINE_DIR" \
     --image-name "$image_name" \
     --profile "$profile_name" \
-    "${image_args[@]}" \
+    --image-version "$version" \
+    --image-fingerprint "$fingerprint" \
     "${site_args[@]}" \
     --control-plane "$control_plane" \
-    || { rm -f "$installer_path"; fail_update "Host installer failed"; }
-  rm -f "$installer_path"
+    || fail_update "Host installer failed"
 
   # Updates are host-level only. Running workspaces keep their rootfs and are
   # updated by the control plane's workspace profile on their next start; this
   # command never writes into a running workspace.
-  progress_event done 100 "$size" "$size" 0 0
+  progress_event done 100 0 0 0 0
   if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
     printf '%s\n' "$(jq -cn --arg version "$version" \
       --argjson restart "$([ "$image_changed" = "1" ] && echo true || echo false)" \
@@ -761,28 +663,10 @@ LABEL="$(claim label)"
 [ -n "$NODE_ID" ] && [ -n "$PUBLIC_KEY" ] \
   || die "The control plane returned an incomplete enrollment response."
 
-# The control plane only registers the host. The image, the installer and the
-# published versions all come from the public engine repository.
-INSTALLER_URL="$(claim installerUrl)"
-[ -n "$INSTALLER_URL" ] || INSTALLER_URL="${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}"
-INSTALLER_SHA="$(claim installerSha256)"
-
-IMAGE_URL=""
-IMAGE_SHA=""
-IMAGE_VERSION=""
-MANIFEST_JSON="$(curl -fsSL --retry 3 --connect-timeout 20 "$MANIFEST_URL" 2>/dev/null || true)"
-if [ -n "$MANIFEST_JSON" ]; then
-  IMAGE_URL="$(jq -r --arg arch "$ARCH" '(.images[$arch].url) // .url // empty' <<<"$MANIFEST_JSON")"
-  IMAGE_SHA="$(jq -r --arg arch "$ARCH" '(.images[$arch].sha256) // .sha256 // empty' <<<"$MANIFEST_JSON")"
-  IMAGE_VERSION="$(jq -r --arg arch "$ARCH" '(.images[$arch].version) // .version // empty' <<<"$MANIFEST_JSON")"
-fi
-
+# The control plane only registers the host. Everything that runs is downloaded
+# from the public engine repository as text files.
 log "Enrolled as ${LABEL} (${NODE_ID})"
-if [ -n "$IMAGE_URL" ]; then
-  log "Workspace image ${IMAGE_VERSION:-unknown}"
-else
-  log "No workspace image is published yet; this host gets the runtime only."
-fi
+report claim "Enrolled ${LABEL}" 5
 report claim "Enrolled ${LABEL}" 5
 
 verify_sha() {
@@ -806,80 +690,48 @@ download() {
   verify_sha "$sha" "$file"
 }
 
-# The workspace image is the only multi-gigabyte download, so it reports byte
-# progress while it runs.
-download_image() {
-  local url="$1" file="$2" sha="$3"
-  local total="$4" base_percent="${5:-30}" span_percent="${6:-45}"
-  if [ -n "$sha" ] && [ -f "$file" ] && verify_sha "$sha" "$file" >/dev/null 2>&1; then
-    log "Reusing verified ${file}"
-    report download "Image already downloaded" $((base_percent + span_percent)) 0 "$total" 0 0
-    return 0
-  fi
-  rm -f "$file"
-  log "Downloading the golden workspace image"
-  curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$file" "$url" &
-  local pid=$! last_done=0 last_time now elapsed delta speed percent eta done
-  last_time="$(date +%s)"
-  while kill -0 "$pid" 2>/dev/null; do
-    done="$(stat -c%s "$file" 2>/dev/null || echo 0)"
-    now="$(date +%s)"
-    elapsed=$((now - last_time))
-    [ "$elapsed" -lt 1 ] && elapsed=1
-    delta=$((done - last_done))
-    [ "$delta" -lt 0 ] && delta=0
-    speed=$((delta / elapsed))
-    [ "$speed" -lt 1 ] && speed=1
-    if [ "${total:-0}" -gt 0 ]; then
-      percent=$((base_percent + (done * span_percent / total)))
-      [ "$percent" -gt $((base_percent + span_percent)) ] && percent=$((base_percent + span_percent))
-      eta=$(((total - done) / speed))
-    else
-      percent="$base_percent"
-      eta=0
-    fi
-    report download "Downloading the workspace image" "$percent" "$done" "${total:-0}" "$speed" "$eta"
-    last_done=$done
-    last_time=$now
-    sleep 1
-  done
-  if ! wait "$pid"; then
-    rm -f "$file"
-    die "Image download failed"
-  fi
-  verify_sha "$sha" "$file"
-  report download "Workspace image downloaded" $((base_percent + span_percent)) "${total:-0}" "${total:-0}" 0 0
+# The public engine is a text-only archive: the CLI, the host installer, the
+# image build script, the workspace runtime and the version pins. The workspace
+# image itself is built here from official upstream packages, never downloaded.
+fetch_engine() {
+  install -d -m 0755 "$WORK_DIR"
+  local meta="/tmp/n8code-engine.json"
+  curl -fsSL --retry 3 --connect-timeout 20 "${ENGINE_META_URL}" -o "$meta"     || die "Could not read the engine metadata from ${ENGINE_META_URL}"
+  local version sha
+  version="$(jq -r '.version // empty' "$meta")"
+  sha="$(jq -r '.sha256 // empty' "$meta")"
+  [ -n "$sha" ] || die "The engine metadata has no sha256"
+  report runtime "Downloading the engine ${version:0:12}" 10
+  curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$ENGINE_ARCHIVE" "${ENGINE_URL}"     || die "Could not download the engine from ${ENGINE_URL}"
+  printf '%s  %s
+' "$sha" "$ENGINE_ARCHIVE" | sha256sum -c - >/dev/null 2>&1     || die "Engine checksum mismatch"
+  rm -rf "$ENGINE_DIR"
+  install -d -m 0755 "$ENGINE_DIR"
+  tar -xzf "$ENGINE_ARCHIVE" -C "$ENGINE_DIR"
+  cp "$meta" "$(dirname "$ENGINE_DIR")/engine.json"
+  ENGINE_VERSION="$version"
+  log "Engine ${version:0:12} ready at ${ENGINE_DIR}"
 }
 
 install -d -m 0755 "$WORK_DIR"
-report runtime "Downloading the host installer" 10
-download "$INSTALLER_URL" "$INSTALLER_PATH" "$INSTALLER_SHA"
-chmod 0755 "$INSTALLER_PATH"
+report runtime "Downloading the engine" 10
+fetch_engine
 
-printf '%s\n' "$PUBLIC_KEY" >"$KEY_PATH"
+printf '%s
+' "$PUBLIC_KEY" >"$KEY_PATH"
 chmod 0600 "$KEY_PATH"
 
 INSTALL_ARGS=(--ssh-pubkey-file "$KEY_PATH" --ssh-user n8code --yes
-  --image-version "$IMAGE_VERSION" --image-sha256 "$IMAGE_SHA" --image-url "$IMAGE_URL"
+  --engine-dir "$ENGINE_DIR"
   --control-plane "$CONTROL_PLANE")
-if [ -n "$IMAGE_URL" ]; then
-  IMAGE_BYTES=0
-  IMAGE_BYTES="$(curl -fsSL -r 0-0 -D - -o /dev/null "$IMAGE_URL" 2>/dev/null \
-    | tr -d '\r' | awk 'tolower($1)=="content-range:" { split($2, p, "/"); print p[2] }' | tail -1)"
-  case "$IMAGE_BYTES" in ''|*[!0-9]*) IMAGE_BYTES=0 ;; esac
-  download_image "$IMAGE_URL" "$IMAGE_PATH" "$IMAGE_SHA" "$IMAGE_BYTES" 30 45
-  INSTALL_ARGS=(--image-file "$IMAGE_PATH" "${INSTALL_ARGS[@]}")
-else
-  log "Skipping the workspace image: nothing is published yet"
-  INSTALL_ARGS=(--no-image "${INSTALL_ARGS[@]}")
-fi
 
-log "Provisioning Incus, the workspace profile and the host runtime"
-report host "Installing Incus, the pool and the workspace profile" 78
+report build "Building the workspace image from official sources" 40
+log "Provisioning Incus, the workspace profile, the pool and the workspace image"
+report host "Installing the host runtime" 20
 if [ -n "$ADMIN_CIDR" ]; then
   INSTALL_ARGS+=(--admin-cidr "$ADMIN_CIDR")
 fi
-bash "$INSTALLER_PATH" "${INSTALL_ARGS[@]}"
+bash "$ENGINE_DIR/install-host.sh" "${INSTALL_ARGS[@]}"
 report verify "Verifying the host" 94
 
 INCUS_VERSION="$(incus version 2>/dev/null | head -1 | awk '{print $NF}' || true)"
@@ -904,11 +756,11 @@ if [ "$COMPLETE_HTTP" != "200" ]; then
 fi
 
 if [ ! -x /usr/local/bin/n8code ]; then
-  curl -fsSL "${CONTROL_PLANE}/api/fleet/installer.sh" -o /usr/local/bin/n8code 2>/dev/null || true
+  curl -fsSL https://get.n8code.com/n8code -o /usr/local/bin/n8code 2>/dev/null || true
   chmod 0755 /usr/local/bin/n8code 2>/dev/null || true
 fi
 
-rm -f "$INSTALLER_PATH" "$KEY_PATH" "$IMAGE_PATH" /tmp/n8code-enroll.json /tmp/n8code-complete.json
+rm -f "$KEY_PATH" /tmp/n8code-enroll.json /tmp/n8code-complete.json
 report done "Server ready" 100
 
 cat <<EOF

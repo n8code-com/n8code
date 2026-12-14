@@ -26,10 +26,9 @@ export NEEDRESTART_SUSPEND=1
 
 IMAGE_NAME="${N8CODE_IMAGE:-n8code}"
 LEGACY_IMAGE_NAME="${N8CODE_LEGACY_IMAGE:-n8code-workspace}"
-IMAGE_FILE="${N8CODE_IMAGE_FILE:-/var/lib/n8code/n8code.tar.gz}"
-IMAGE_FILE_EXPLICIT="${N8CODE_IMAGE_FILE:+1}"
-IMAGE_FILE_EXPLICIT="${IMAGE_FILE_EXPLICIT:-0}"
-IMAGE_REMOTE="${N8CODE_IMAGE_REMOTE:-}"
+# Directory holding the public engine (this repository). The image is built from
+# it; nothing is downloaded as a prebuilt artifact.
+ENGINE_DIR="${N8CODE_ENGINE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 PROFILE_NAME="${N8CODE_PROFILE:-n8code-ws}"
 POOL_NAME="${N8CODE_POOL:-fast}"
 POOL_SIZE="${N8CODE_POOL_SIZE:-30G}"
@@ -46,7 +45,7 @@ UPDATE="${N8CODE_UPDATE:-0}"
 IMAGE_VERSION="${N8CODE_IMAGE_VERSION:-}"
 IMAGE_FINGERPRINT="${N8CODE_IMAGE_FINGERPRINT:-}"
 IMAGE_SHA256="${N8CODE_IMAGE_SHA256:-}"
-IMAGE_URL="${N8CODE_IMAGE_URL:-}"
+ENGINE_VERSION="$(jq -r '.version // empty' "$ENGINE_DIR/../engine.json" 2>/dev/null || true)"
 # Host runtime without any golden image. The control plane can install the
 # workspace image later with `n8code update`, so a VPS can be prepared before a
 # verified image exists.
@@ -114,8 +113,7 @@ usage() {
 Usage: install-incus-host.sh [options]
 
 Options:
-  --image-file PATH       Golden image tarball (default: /var/lib/n8code/n8code.tar.gz)
-  --image-remote REMOTE   Incus remote image, e.g. old:n8code
+  --engine-dir PATH       Public engine checkout used to build the image
   --image-name NAME       Image alias (default: n8code)
   --image-version VERSION Published image version (written to host.env)
   --image-fingerprint FP   Published image fingerprint (written to host.env)
@@ -154,13 +152,11 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --image-file) IMAGE_FILE="$2"; IMAGE_FILE_EXPLICIT=1; shift 2 ;;
-    --image-remote) IMAGE_REMOTE="$2"; shift 2 ;;
+    --engine-dir) ENGINE_DIR="$2"; shift 2 ;;
     --image-name) IMAGE_NAME="$2"; shift 2 ;;
     --image-version) IMAGE_VERSION="$2"; shift 2 ;;
     --image-fingerprint) IMAGE_FINGERPRINT="$2"; shift 2 ;;
     --image-sha256) IMAGE_SHA256="$2"; shift 2 ;;
-    --image-url) IMAGE_URL="$2"; shift 2 ;;
     --no-image) NO_IMAGE=1; shift ;;
     --site-image-file) SITE_IMAGE_FILE="$2"; shift 2 ;;
     --site-image-remote) SITE_IMAGE_REMOTE="$2"; shift 2 ;;
@@ -690,41 +686,35 @@ if incus image alias list --format csv | cut -d, -f1 | grep -qx "$IMAGE_NAME"; t
   IMAGE_PRESENT=1
   log "Image alias ${IMAGE_NAME} already exists (${CURRENT_FP:0:12})"
 elif incus image alias list --format csv | cut -d, -f1 | grep -Eq -- '-workspace$'; then
-  # Rename compatibility: reuse a fingerprint imported under a pre-rename
-  # product alias instead of uploading the 4 GB tarball again.
+  # Rename compatibility: adopt a pre-rename alias instead of rebuilding.
   OLD_FINGERPRINT="$(incus image alias list --format csv | awk -F, '$1 ~ /-workspace$/ {print $2; exit}')"
   [ -n "$OLD_FINGERPRINT" ] || die "A legacy workspace image alias exists but has no fingerprint"
   log "Creating ${IMAGE_NAME} alias for existing image ${OLD_FINGERPRINT}"
   incus image alias create "$IMAGE_NAME" "$OLD_FINGERPRINT"
   CURRENT_FP="$OLD_FINGERPRINT"
   IMAGE_PRESENT=1
-elif [ -n "$IMAGE_REMOTE" ]; then
-  log "Copying image from ${IMAGE_REMOTE}"
-  incus image copy "$IMAGE_REMOTE" local: --alias "$IMAGE_NAME"
-  IMAGE_PRESENT=1
-elif [ -f "$IMAGE_FILE" ]; then
-  log "Importing image ${IMAGE_FILE}"
-  timeout 900 incus image import "$IMAGE_FILE" --alias "$IMAGE_NAME"
-  IMAGE_PRESENT=1
-elif [ "$NO_IMAGE" = "1" ]; then
-  log "No golden image requested: installing the host runtime only."
-  log "Publish an image and run 'n8code update' when it is verified."
-else
-  die "No image: provide --image-file (${IMAGE_FILE}) or --image-remote, or --no-image."
 fi
 
-# `n8code update` passes a new tarball explicitly. Compare its sha256 with the
-# active alias and import only when it changed. Without an explicit file, host
-# updates never touch the image, so an old local tarball cannot downgrade it.
-if [ "$IMAGE_PRESENT" = "1" ] && [ -n "$CURRENT_FP" ] && [ "$IMAGE_FILE_EXPLICIT" = "1" ] && [ -f "$IMAGE_FILE" ]; then
-  FILE_SHA="$(sha256sum "$IMAGE_FILE" | awk '{print $1}')"
-  if [ "$FILE_SHA" != "$CURRENT_FP" ]; then
-    log "Updating image ${IMAGE_NAME}: ${CURRENT_FP:0:12} -> ${FILE_SHA:0:12}"
-    timeout 900 incus image import "$IMAGE_FILE" --alias "$IMAGE_NAME" --reuse
-  else
-    log "Image ${IMAGE_NAME} already at ${FILE_SHA:0:12}; skipping import"
-  fi
+# ---------------------------------------------------------------------------
+# Golden image: built on this host from official upstream sources
+# ---------------------------------------------------------------------------
+# There is no downloadable image. The build script installs every package from
+# its own upstream repository and the workspace files from this repository, so
+# the customer can read exactly what runs. `n8code update` rebuilds it explicitly
+# before calling this script with --update.
+if [ "$NO_IMAGE" = "1" ]; then
+  log "Skipping the workspace image (--no-image)"
+elif [ "$IMAGE_PRESENT" = "1" ]; then
+  log "Image ${IMAGE_NAME} is already built; skipping the build"
+else
+  [ -x "$ENGINE_DIR/scripts/build-image.sh" ]     || die "Image build script missing at ${ENGINE_DIR}/scripts/build-image.sh"
+  log "Building the workspace image from official sources (this takes a few minutes)"
+  N8CODE_IMAGE_ALIAS="$IMAGE_NAME"   N8CODE_EXPORT_PATH=""     bash "$ENGINE_DIR/scripts/build-image.sh" >&2
+  incus image alias list --format csv | cut -d, -f1 | grep -qx "$IMAGE_NAME"     || die "The image build did not publish ${IMAGE_NAME}"
+  CURRENT_FP="$(incus image alias list --format csv | awk -F, -v n="$IMAGE_NAME" '$1==n{print $2; exit}')"
+  IMAGE_PRESENT=1
 fi
+
 if [ "$IMAGE_PRESENT" = "1" ]; then
   incus image list "$IMAGE_NAME" --format csv -c l,f,s
 fi
@@ -1068,7 +1058,6 @@ fi
 install -d -m 0755 /etc/n8code
 IMAGE_FP_FULL="$(incus image list "$IMAGE_NAME" --format json 2>/dev/null | jq -r '.[0].fingerprint // empty' 2>/dev/null || true)"
 [ -n "$IMAGE_FINGERPRINT" ] || IMAGE_FINGERPRINT="$IMAGE_FP_FULL"
-[ -n "$IMAGE_URL" ] || IMAGE_URL="${CONTROL_PLANE%/}/api/fleet/image/n8code.tar.gz"
 cat > /etc/n8code/host.env <<EOF
 N8CODE_IMAGE=${IMAGE_NAME}
 N8CODE_IMAGE_PRESENT=${IMAGE_PRESENT}
@@ -1078,10 +1067,11 @@ N8CODE_POOL_PATH=${POOL_PATH}
 N8CODE_LOOP_DEVICE=${LOOP_DEVICE}
 N8CODE_SSH_USER=${SSH_USER}
 N8CODE_IMAGE_FILE=
-N8CODE_IMAGE_VERSION=${IMAGE_VERSION}
+N8CODE_IMAGE_VERSION=${IMAGE_VERSION:-built}
+N8CODE_ENGINE_VERSION=${ENGINE_VERSION}
 N8CODE_IMAGE_FINGERPRINT=${IMAGE_FINGERPRINT}
 N8CODE_IMAGE_SHA256=${IMAGE_SHA256}
-N8CODE_IMAGE_URL=${IMAGE_URL}
+N8CODE_IMAGE_URL=
 N8CODE_SITE_IMAGE=${SITE_IMAGE_NAME}
 N8CODE_SITE_PROFILE=${SITE_PROFILE}
 N8CODE_SITE_IMAGE_VERSION=${SITE_IMAGE_VERSION}

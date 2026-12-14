@@ -21,6 +21,8 @@ on:
       - "n8code"
       - "install-host.sh"
       - "manifest.json"
+      - "versions.json"
+      - "scripts/**"
       - "workspace/**"
       - "infra/**"
       - ".github/workflows/publish.yml"
@@ -40,7 +42,18 @@ jobs:
           bash -n n8code
           bash -n install-host.sh
 
-      - name: Upload the installer and manifest
+      - name: Package the engine (text files only)
+        run: |
+          set -euo pipefail
+          # The host needs the scripts and the workspace runtime; the image
+          # itself is built on the customer's machine. This archive contains no
+          # binaries, only files that are visible in this repository.
+          tar -czf engine.tar.gz             n8code install-host.sh manifest.json versions.json             scripts workspace infra README.md LICENSE
+          sha="$(sha256sum engine.tar.gz | awk '{print $1}')"
+          jq -n             --arg version "$GITHUB_SHA"             --arg sha256 "$sha"             --arg builtAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)"             '{version:$version,sha256:$sha256,builtAt:$builtAt}' > engine.json
+          cat engine.json
+
+      - name: Upload the installer, engine and manifest
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -52,6 +65,8 @@ jobs:
           aws s3 cp n8code         "s3://${BUCKET}/n8code"         --content-type "text/x-shellscript; charset=utf-8" --cache-control "no-cache"
           aws s3 cp install-host.sh "s3://${BUCKET}/install-host.sh" --content-type "text/x-shellscript; charset=utf-8" --cache-control "no-cache"
           aws s3 cp manifest.json  "s3://${BUCKET}/manifest.json"  --content-type "application/json; charset=utf-8"   --cache-control "no-cache"
+          aws s3 cp engine.json    "s3://${BUCKET}/engine.json"    --content-type "application/json; charset=utf-8"   --cache-control "no-cache"
+          aws s3 cp engine.tar.gz  "s3://${BUCKET}/engine.tar.gz"  --content-type application/gzip                    --cache-control "no-cache"
 
       - name: Invalidate CloudFront
         env:
@@ -65,5 +80,5 @@ jobs:
             # CloudFront rejects "/" as an invalidation path; the root object is
             # served through /n8code, which is invalidated here.
             aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" \
-              --paths "/n8code" "/install-host.sh" "/manifest.json" >/dev/null
+              --paths "/n8code" "/install-host.sh" "/manifest.json" "/engine.json" "/engine.tar.gz" >/dev/null
           fi
