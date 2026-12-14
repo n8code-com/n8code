@@ -440,8 +440,31 @@ fi
 # ---------------------------------------------------------------------------
 mkdir -p "$(dirname "$POOL_PATH")"
 if [ ! -f "$POOL_PATH" ]; then
-  log "Creating ${POOL_SIZE} sparse ${POOL_DRIVER} image at ${POOL_PATH}"
-  truncate -s "$POOL_SIZE" "$POOL_PATH"
+  # Never create a loop file bigger than the host can hold: a 30G default on a
+  # 20G disk is a sparse file that fills the root filesystem the moment the pool
+  # is used. Clamp to the same ceiling grow_pool uses.
+  pool_size_kb() {
+    case "$POOL_SIZE" in
+      *[Gg]) echo $(( ${POOL_SIZE%[Gg]} * 1024 * 1024 )) ;;
+      *[Mm]) echo $(( ${POOL_SIZE%[Mm]} * 1024 )) ;;
+      *) echo $(( POOL_SIZE * 1024 * 1024 )) ;;
+    esac
+  }
+  initial_kb="$(pool_size_kb)"
+  disk_total_kb="$(df -Pk / | awk 'NR==2 {print $2}')"
+  disk_avail_kb="$(df -Pk / | awk 'NR==2 {print $4}')"
+  cap_kb=$(( disk_total_kb * 80 / 100 ))
+  headroom_kb=$(( disk_avail_kb - POOL_RESERVE_GB * 1024 * 1024 ))
+  [ "$headroom_kb" -lt "$cap_kb" ] && cap_kb="$headroom_kb"
+  if [ "$cap_kb" -lt "$initial_kb" ]; then
+    warn "Disk is small: capping the workspace pool at $((cap_kb / 1024 / 1024))G instead of ${POOL_SIZE}"
+    initial_kb="$cap_kb"
+  fi
+  if [ "$initial_kb" -lt $(( 5 * 1024 * 1024 )) ]; then
+    die "Not enough free disk for a workspace pool: $((initial_kb / 1024 / 1024))G available after the ${POOL_RESERVE_GB}G host reserve."
+  fi
+  log "Creating $((initial_kb / 1024 / 1024))G sparse ${POOL_DRIVER} image at ${POOL_PATH}"
+  truncate -s "${initial_kb}K" "$POOL_PATH"
 fi
 
 if losetup -j "$POOL_PATH" | grep -q .; then
