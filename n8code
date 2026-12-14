@@ -133,6 +133,9 @@ fetch_engine() {
   rm -rf "$ENGINE_DIR"
   install -d -m 0755 "$ENGINE_DIR"
   tar -xzf "$ENGINE_ARCHIVE" -C "$ENGINE_DIR"
+  # tar keeps the repository modes; make the entry points executable.
+  chmod 0755 "$ENGINE_DIR/n8code" "$ENGINE_DIR/install-host.sh" 2>/dev/null || true
+  find "$ENGINE_DIR/scripts" -name '*.sh' -exec chmod 0755 {} + 2>/dev/null || true
   cp "$meta" "$(dirname "$ENGINE_DIR")/engine.json"
   ENGINE_VERSION="$version"
   log "Engine ${version:0:12} ready at ${ENGINE_DIR}"
@@ -295,7 +298,7 @@ run_update() {
 
   stage_event host "Applying the host update"
   local installer_path="${ENGINE_DIR}/install-host.sh"
-  [ -x "$installer_path" ] || fail_update "The engine has no install-host.sh"
+  [ -f "$installer_path" ] || fail_update "The engine has no install-host.sh"
   bash "$installer_path" --update --yes \
     --ssh-pubkey-file "$key_file" \
     --ssh-user "$ssh_user" \
