@@ -42,8 +42,19 @@ SCRCPY="/opt/scrcpy/scrcpy"
 ADB="$ANDROID_HOME/platform-tools/adb"
 EMULATOR="$ANDROID_HOME/emulator/emulator"
 AVD_CONFIG="$HOME/.android/avd/$AVD_NAME.avd/config.ini"
-# Images baked before the n8code rename may carry a different AVD name. Adopt
-# the first existing AVD until the image/profile creates the n8code one.
+# Images baked before the n8code rename may carry a different AVD name.
+# Prefer the AVDs the bake script creates today (pixel profile "n8code",
+# lite profile "n8code-lite") over any legacy AVD still lying around.
+if [ ! -f "$AVD_CONFIG" ]; then
+  for candidate_name in n8code-lite n8code; do
+    candidate_config="$HOME/.android/avd/$candidate_name.avd/config.ini"
+    if [ -f "$candidate_config" ]; then
+      AVD_NAME="$candidate_name"
+      AVD_CONFIG="$candidate_config"
+      break
+    fi
+  done
+fi
 if [ ! -f "$AVD_CONFIG" ]; then
   for candidate in "$HOME"/.android/avd/*.avd/config.ini; do
     [ -f "$candidate" ] || continue
@@ -108,6 +119,31 @@ sdk_ready() {
 
 avd_ready() {
   [ -f "$AVD_CONFIG" ]
+}
+
+avd_config_value() {
+  [ -f "$AVD_CONFIG" ] || return 0
+  grep "^$1=" "$AVD_CONFIG" 2>/dev/null | head -1 | cut -d= -f2-
+}
+
+# "6G" / "512M" / plain MB -> MB, for the preflight size estimate.
+size_to_mb() {
+  local v="${1:-}" n
+  n="$(printf '%s' "$v" | sed 's/[^0-9.]//g')"
+  [ -n "$n" ] || { printf '0'; return 0; }
+  case "$v" in
+    *[Gg]) awk -v n="$n" 'BEGIN{printf "%d", n*1024}' ;;
+    *[Kk]) awk -v n="$n" 'BEGIN{printf "%d", n/1024}' ;;
+    *) awk -v n="$n" 'BEGIN{printf "%d", n}' ;;
+  esac
+}
+
+free_mb_at() {
+  df -Pk "$1" 2>/dev/null | tail -n 1 | awk '{printf "%d", $4/1024}'
+}
+
+mem_available_mb() {
+  awk '/^MemAvailable:/{printf "%d", $2/1024; exit}' /proc/meminfo 2>/dev/null
 }
 
 kvm_gid() {
@@ -368,8 +404,21 @@ cmd_status() {
   if [ "$mode" = "panel" ] && port_open "$PANEL_WEB_PORT" && pid_alive "$STATE_DIR/scrcpy-panel.pid"; then
     panel="true"
   fi
-  if [ "$running" != "true" ] && [ -s "$LOG_DIR/emulator.log" ]; then
-    error="$(last_error)"
+  # Only surface the emulator log when it is fresh (<1h) and an AVD actually
+  # exists to boot. Replaying a weeks-old tail (e.g. from before the pool
+  # grew) as the current error misled users into wrong disk conclusions.
+  if [ "$running" != "true" ] && [ "$sdk" = "true" ] && [ "$avd" = "true" ] && [ -s "$LOG_DIR/emulator.log" ]; then
+    local log_mtime now
+    log_mtime="$(stat -c %Y "$LOG_DIR/emulator.log" 2>/dev/null || printf 0)"
+    now="$(date +%s)"
+    if [ "$log_mtime" -gt 0 ] && [ $((now - log_mtime)) -lt 3600 ]; then
+      error="$(last_error)"
+    fi
+  fi
+  local profile="" system_image=""
+  if [ -f /etc/n8code/android-image ]; then
+    profile="$(grep '^profile=' /etc/n8code/android-image 2>/dev/null | head -1 | cut -d= -f2-)"
+    system_image="$(grep '^image=' /etc/n8code/android-image 2>/dev/null | head -1 | cut -d= -f2-)"
   fi
   if [ "$sdk" != "true" ] || [ "$avd" != "true" ]; then
     message="Android SDK/AVD is not baked into this workspace image"
@@ -388,9 +437,10 @@ cmd_status() {
   else
     printf '"panelReady":false,"panelUrl":null,'
   fi
-  printf '"avdName":"%s","message":%s,"error":%s}\n' \
+  printf '"avdName":"%s","message":%s,"error":%s,"profile":%s,"systemImage":%s}\n' \
     "$(json_escape "$AVD_NAME")" "$(json_string_or_null "$message")" \
-    "$(json_string_or_null "$error")"
+    "$(json_string_or_null "$error")" "$(json_string_or_null "$profile")" \
+    "$(json_string_or_null "$system_image")"
 }
 
 cmd_start() {
@@ -418,6 +468,32 @@ cmd_start() {
   fi
 
   if ! emulator_running; then
+    # Fresh preflight with current numbers instead of letting the emulator
+    # die with a FATAL we then have to explain. RAM: refuse only when free
+    # RAM cannot cover the guest itself (the emulator's 2x suggestion is a
+    # warning, not a hard requirement). Disk: on first boot the emulator
+    # needs the data partition plus ~1.3 GB of cache/system/snapshot
+    # overhead (observed: 6G partition -> 7372 MB required).
+    local ram_mb avail_mb data_mb need_mb have_mb avd_dir
+    avd_dir="$(dirname "$AVD_CONFIG")"
+    ram_mb="$(avd_config_value hw.ramSize)"
+    ram_mb="${ram_mb:-2048}"
+    avail_mb="$(mem_available_mb)"
+    if [ -n "$avail_mb" ] && [ "$avail_mb" -lt "$ram_mb" ]; then
+      printf '{"ok":false,"error":"not_enough_ram","message":"Not enough free RAM to start this AVD: guest needs %s MiB, workspace has %s MiB available. Stop other workloads (Docker, dev servers) and try again."}\n' \
+        "$ram_mb" "$avail_mb"
+      exit 8
+    fi
+    if [ ! -f "$avd_dir/userdata-qemu.img" ]; then
+      data_mb="$(size_to_mb "$(avd_config_value disk.dataPartition.size)")"
+      need_mb=$(( ${data_mb:-2048} + 1300 ))
+      have_mb="$(free_mb_at "$avd_dir")"
+      if [ -n "$have_mb" ] && [ "$have_mb" -lt "$need_mb" ]; then
+        printf '{"ok":false,"error":"not_enough_disk","message":"Not enough free disk for the first AVD boot: needs ~%s MB at %s, only %s MB free. Free space in the workspace or reinstall Android with the Lite profile."}\n' \
+          "$need_mb" "$avd_dir" "$have_mb"
+        exit 8
+      fi
+    fi
     run_emulator "$software"
     # KVM boots in well under a minute; software emulation can take much
     # longer, so only wait for the device here and let the caller poll boot.
