@@ -279,6 +279,16 @@ fi
 # app user's key and the invoking sudo user's key are valid sources.
 [ -n "$SSH_PUBKEY" ] || die "Provide --ssh-pubkey-file or --ssh-pubkey for the ${SSH_USER} user."
 
+# Incus create-type commands (storage create, profile create, launch, ... )
+# read their configuration from stdin when it is a pipe, and block until EOF.
+# Under scripted ssh the channel stdin is an open pipe that never EOFs, which
+# hung installs indefinitely (proven on a cx23 test server, 2026-12-16:
+# storage create and profile create both stuck in pipe_read). Non-interactive
+# runs therefore detach stdin; an interactive terminal keeps its prompts.
+if [ "$ASSUME_YES" = "1" ] || [ ! -t 0 ]; then
+  exec </dev/null
+fi
+
 if [ "$ASSUME_YES" != "1" ]; then
   if [ "$UPDATE" = "1" ]; then
     warn "This will re-apply the ${PROFILE_NAME} profile, units and ${SSH_USER} user on this host."
