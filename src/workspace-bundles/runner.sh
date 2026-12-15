@@ -16,6 +16,7 @@ for selection in "$@"; do
     rust) bundle_rust "$selection" "${version:-1.100}" || failed="$failed $selection" ;;
     dotnet) bundle_dotnet "$selection" "${version:-11}" || failed="$failed $selection" ;;
     docker) bundle_docker || failed="$failed $selection" ;;
+    postgres|mysql|mongo|redis|minio) bundle_service "$selection" "$base" "$version" || failed="$failed $selection" ;;
     desktop) bundle_desktop || failed="$failed $selection" ;;
     firefox) bundle_firefox || failed="$failed $selection" ;;
     chrome) bundle_chrome || failed="$failed $selection" ;;

@@ -20,7 +20,7 @@
 set -u
 export DEBIAN_FRONTEND=noninteractive
 
-VERSION="${N8CODE_PROFILE_VERSION:-2026.12.15-hardening}"
+VERSION="${N8CODE_PROFILE_VERSION:-2026.12.15-persistent-config}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
 

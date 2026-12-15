@@ -44,6 +44,32 @@ if test -x /home/dev/.local/bin/pipx && ! test -e /usr/local/bin/pipx; then
   ln -sf /home/dev/.local/bin/pipx /usr/local/bin/pipx
 fi
 
+# Git credential helper: the executable stays in the rootfs (baked into
+# the image and refreshed by the control-plane materializer); its source
+# copy on the persistent volume lets this profile reinstall it after a
+# rootfs replace even before materialization runs. The source contains
+# no credentials — it reads them from ~/.config/n8code/git-accounts.json.
+if [ -f /home/dev/.config/n8code/git-credential.sh ] && [ ! -x /usr/local/bin/n8code-git-credential ]; then
+  install -m 0755 /home/dev/.config/n8code/git-credential.sh /usr/local/bin/n8code-git-credential
+fi
+
+# Persistent PHP overrides: package php.ini defaults stay in the
+# (replaceable) rootfs and are reinstalled with the bundle; user settings
+# live on the persistent volume and are linked into every PHP scan dir,
+# so image rebuilds and bundle reinstalls keep them. Name files with a
+# 99- prefix so they win over package conf.d entries.
+install -d -m 0755 -o dev -g dev /home/dev/.config/php/conf.d
+for php_conf_d in /etc/php/*/conf.d /etc/php/*/fpm/conf.d /etc/php/*/cli/conf.d /etc/php/*/apache2/conf.d; do
+  [ -d "$php_conf_d" ] || continue
+  for php_ini in /home/dev/.config/php/conf.d/*.ini; do
+    [ -e "$php_ini" ] || continue
+    php_target="$php_conf_d/$(basename "$php_ini")"
+    if [ ! -e "$php_target" ] && [ ! -L "$php_target" ]; then
+      ln -s "$php_ini" "$php_target"
+    fi
+  done
+done
+
 # ---------------------------------------------------------------------------
 # Workspace backup runtime
 # ---------------------------------------------------------------------------
