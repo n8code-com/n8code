@@ -85,3 +85,29 @@ bundle_android() {
   mark_installed android
 }
 
+uninstall_firefox() {
+  local selection="$1"
+  log "removing Firefox"
+  purge_packages firefox || return 1
+  rm -f /etc/apt/sources.list.d/mozilla.list \
+    /etc/apt/preferences.d/mozilla \
+    /etc/apt/keyrings/packages.mozilla.org.asc
+  ! have firefox
+}
+
+uninstall_chrome() {
+  local selection="$1"
+  log "removing Google Chrome"
+  purge_packages google-chrome-stable || return 1
+  rm -f /etc/apt/sources.list.d/google-chrome.list \
+    /etc/apt/keyrings/google-chrome.gpg
+  ! have google-chrome && ! have google-chrome-stable
+}
+
+uninstall_android() {
+  local selection="$1"
+  log "removing the Android SDK and AVD"
+  rm -rf /opt/android-sdk /home/dev/.android/avd
+  [ ! -d /opt/android-sdk ] && [ ! -d /home/dev/.android/avd ]
+}
+

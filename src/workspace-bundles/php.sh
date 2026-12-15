@@ -54,3 +54,26 @@ bundle_php() {
   fi
   mark_installed "$selection"
 }
+
+uninstall_php() {
+  local selection="$1" version="$2"
+  case "$version" in
+    ""|*[!0-9.]*|*..*) version="$(php_current)" ;;
+  esac
+  case "$version" in
+    ""|*[!0-9.]*|*..*) log "invalid PHP version to remove: ${version:-none}"; return 1 ;;
+  esac
+  log "removing PHP $version and Composer"
+  # Only this version's alternative is dropped; another installed PHP
+  # version (if any) becomes the active one again.
+  update-alternatives --remove php "/usr/bin/php${version}" >/dev/null 2>&1 || true
+  purge_packages \
+    "php${version}-cli" "php${version}-common" "php${version}-mbstring" \
+    "php${version}-xml" "php${version}-curl" "php${version}-zip" \
+    "php${version}-sqlite3" "php${version}-mysql" "php${version}-gd" \
+    "php${version}-intl" "php${version}-bcmath" || return 1
+  # Composer was installed by this bundle; the ondrej PPA stays because
+  # other PHP versions (installed or future) still use it.
+  rm -f /usr/local/bin/composer
+  [ ! -e "/usr/bin/php${version}" ]
+}

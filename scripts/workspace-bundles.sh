@@ -11,6 +11,10 @@
 # verified and skipped, so the control plane can re-run the whole list on every
 # start without touching a workspace that is already correct.
 #
+# Removal is declarative: callers always pass the full wanted selection, so
+# anything recorded in the state file but not passed in is uninstalled first
+# (see runner.sh). Only state-marked entries are ever removed.
+#
 # The installed selections are recorded in /etc/n8code/bundles for status
 # reporting and for the workspace profile (Firefox/Chrome marker checks).
 set -uo pipefail
@@ -19,6 +23,19 @@ LOG_PREFIX="[n8code-bundles]"
 log() { printf '%s %s\n' "$LOG_PREFIX" "$*" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 pkg() { DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"; }
+
+# Purge only packages that are actually installed (purging a package that
+# was never installed can fail the run); used by the uninstallers.
+purge_packages() {
+  local pkgs=() p
+  for p in "$@"; do
+    if dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed"; then
+      pkgs+=("$p")
+    fi
+  done
+  [ "${#pkgs[@]}" -eq 0 ] && return 0
+  DEBIAN_FRONTEND=noninteractive apt-get purge -y "${pkgs[@]}" >/dev/null 2>&1
+}
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "run as root" >&2
@@ -200,6 +217,63 @@ bundle_rust() {
 bundle_dotnet() {
   bundle_mise_tool "$1" dotnet "$2"
 }
+
+# --- uninstallers (exact inverses of the installers above) -----------------
+
+uninstall_build() {
+  local selection="$1"
+  log "removing build tools"
+  purge_packages build-essential gcc g++ make || return 1
+  ! have gcc && ! have make
+}
+
+uninstall_mise_tool() {
+  local selection="$1" tool="$2" version="$3" target
+  case "$version" in
+    ""|*[!A-Za-z0-9._-]*) target="$(mise_current "$tool")" ;;
+    *) target="$version" ;;
+  esac
+  log "removing $tool${target:+ $target}"
+  [ -n "$target" ] || return 0
+  if [ -x /home/dev/.local/bin/mise ]; then
+    runuser -u dev -- env HOME=/home/dev TOOL="$tool" TOOL_VERSION="$target" SHELL=/bin/bash bash -lc \
+      'export PATH="/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; mise use -g --remove "$TOOL" >/dev/null 2>&1 || true; mise uninstall -y "$TOOL@$TOOL_VERSION" >/dev/null 2>&1 || true' \
+      >/dev/null 2>&1 || true
+  fi
+  # Fallback when mise could not uninstall (e.g. broken shim): delete the
+  # recorded install dir directly so the runtime really is gone.
+  if [ -d "/home/dev/.local/share/mise/installs/$tool/$target" ]; then
+    rm -rf "/home/dev/.local/share/mise/installs/$tool/$target"
+  fi
+  [ ! -d "/home/dev/.local/share/mise/installs/$tool/$target" ]
+}
+
+uninstall_node() {
+  # pnpm lives in the Node prefix, so it goes with the mise uninstall.
+  uninstall_mise_tool "$1" node "$2"
+}
+
+uninstall_python() {
+  uninstall_mise_tool "$1" python "$2" || return 1
+  # uv was installed by the python bundle (ensure_uv); remove it with it.
+  rm -f /home/dev/.local/bin/uv
+}
+
+uninstall_java() {
+  uninstall_mise_tool "$1" java "$2"
+}
+
+uninstall_go() {
+  uninstall_mise_tool "$1" go "$2"
+}
+
+uninstall_rust() {
+  uninstall_mise_tool "$1" rust "$2"
+}
+
+uninstall_dotnet() {
+  uninstall_mise_tool "$1" dotnet "$2"
+}
 # --- PHP (ondrej PPA supports multiple Ubuntu 24.04 PHP majors) -------------
 
 php_current() {
@@ -255,6 +329,29 @@ bundle_php() {
     rm -f "$installer"
   fi
   mark_installed "$selection"
+}
+
+uninstall_php() {
+  local selection="$1" version="$2"
+  case "$version" in
+    ""|*[!0-9.]*|*..*) version="$(php_current)" ;;
+  esac
+  case "$version" in
+    ""|*[!0-9.]*|*..*) log "invalid PHP version to remove: ${version:-none}"; return 1 ;;
+  esac
+  log "removing PHP $version and Composer"
+  # Only this version's alternative is dropped; another installed PHP
+  # version (if any) becomes the active one again.
+  update-alternatives --remove php "/usr/bin/php${version}" >/dev/null 2>&1 || true
+  purge_packages \
+    "php${version}-cli" "php${version}-common" "php${version}-mbstring" \
+    "php${version}-xml" "php${version}-curl" "php${version}-zip" \
+    "php${version}-sqlite3" "php${version}-mysql" "php${version}-gd" \
+    "php${version}-intl" "php${version}-bcmath" || return 1
+  # Composer was installed by this bundle; the ondrej PPA stays because
+  # other PHP versions (installed or future) still use it.
+  rm -f /usr/local/bin/composer
+  [ ! -e "/usr/bin/php${version}" ]
 }
 bundle_docker() {
   if have docker && have criu; then
@@ -315,6 +412,49 @@ bundle_desktop() {
     systemctl enable n8code-kasmvnc.service >/dev/null 2>&1 || true
   }
   mark_installed desktop
+}
+
+uninstall_docker() {
+  local selection="$1"
+  log "removing Docker and CRIU"
+  systemctl disable --now docker >/dev/null 2>&1 || true
+  # /var/lib/docker (images/data) is deliberately left behind so a later
+  # re-selection does not lose project containers' writable layers.
+  purge_packages docker.io criu docker-ce docker-ce-cli containerd.io \
+    docker-buildx-plugin docker-compose-plugin || return 1
+  ! have docker
+}
+
+uninstall_service() {
+  local selection="$1" base="$2" version="$3" image=""
+  case "$version" in
+    ""|*[!A-Za-z0-9._-]*) log "invalid service version: ${version}"; return 1 ;;
+  esac
+  case "$base" in
+    postgres) image="postgres:${version:-16}-alpine" ;;
+    mysql) image="mysql:${version:-8.4}" ;;
+    mongo) image="mongo:${version:-8}" ;;
+    redis) image="redis:${version:-8}-alpine" ;;
+    minio) image="minio/minio:latest" ;;
+    *) log "unknown service bundle: $base"; return 1 ;;
+  esac
+  log "removing service image $image (data volumes are untouched)"
+  if have docker && docker image inspect "$image" >/dev/null 2>&1; then
+    # Best effort: an image still used by a project container must stay.
+    docker rmi "$image" >/dev/null 2>&1 \
+      || log "warning: $image is still in use by a container and was left in place"
+  fi
+  return 0
+}
+
+uninstall_desktop() {
+  local selection="$1"
+  log "removing the XFCE desktop and KasmVNC"
+  systemctl disable --now n8code-kasmvnc.service >/dev/null 2>&1 || true
+  # Generic fonts installed alongside stay: other apps use them too.
+  purge_packages xfce4 xfce4-session xfce4-terminal xterm dbus-x11 \
+    x11-xserver-utils x11-utils kasmvncserver || return 1
+  ! have xfce4-session
 }
 bundle_firefox() {
   if have firefox && [ -f /usr/share/applications/firefox.desktop ]; then
@@ -403,7 +543,75 @@ bundle_android() {
   mark_installed android
 }
 
+uninstall_firefox() {
+  local selection="$1"
+  log "removing Firefox"
+  purge_packages firefox || return 1
+  rm -f /etc/apt/sources.list.d/mozilla.list \
+    /etc/apt/preferences.d/mozilla \
+    /etc/apt/keyrings/packages.mozilla.org.asc
+  ! have firefox
+}
+
+uninstall_chrome() {
+  local selection="$1"
+  log "removing Google Chrome"
+  purge_packages google-chrome-stable || return 1
+  rm -f /etc/apt/sources.list.d/google-chrome.list \
+    /etc/apt/keyrings/google-chrome.gpg
+  ! have google-chrome && ! have google-chrome-stable
+}
+
+uninstall_android() {
+  local selection="$1"
+  log "removing the Android SDK and AVD"
+  rm -rf /opt/android-sdk /home/dev/.android/avd
+  [ ! -d /opt/android-sdk ] && [ ! -d /home/dev/.android/avd ]
+}
+
 failed=""
+
+# Declarative removal first: selections recorded in the state file but not
+# in the wanted list are uninstalled, then unmarked. Callers always pass
+# the full normalized selection, so required bundles (git, docker) never
+# appear here; the git/docker guard is defence in depth for direct runs.
+# A snapshot is read because unmarking rewrites the state file in place.
+installed_tmp="$(mktemp "${STATE_FILE}.XXXXXX")"
+cp "$STATE_FILE" "$installed_tmp"
+while IFS= read -r installed_selection; do
+  [ -n "$installed_selection" ] || continue
+  wanted=0
+  for selection in "$@"; do
+    [ "$selection" = "$installed_selection" ] && wanted=1
+  done
+  [ "$wanted" = 1 ] && continue
+  base="${installed_selection%%@*}"
+  version="${installed_selection#*@}"
+  [ "$version" = "$installed_selection" ] && version=""
+  case "$base" in
+    git|docker) log "keeping required bundle: $installed_selection"; continue ;;
+    build) uninstall_build "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    node) uninstall_node "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    python) uninstall_python "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    php) uninstall_php "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    java) uninstall_java "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    go) uninstall_go "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    rust) uninstall_rust "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    dotnet) uninstall_dotnet "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    postgres|mysql|mongo|redis|minio) uninstall_service "$installed_selection" "$base" "$version" || failed="$failed $installed_selection" ;;
+    desktop) uninstall_desktop "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    firefox) uninstall_firefox "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    chrome) uninstall_chrome "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    android) uninstall_android "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    *) log "no uninstaller for $base; leaving $installed_selection installed"; continue ;;
+  esac
+  case "$failed" in
+    *" $installed_selection"*) ;;
+    *) unmark_installed "$installed_selection" ;;
+  esac
+done <"$installed_tmp"
+rm -f "$installed_tmp"
+
 for selection in "$@"; do
   [ -n "$selection" ] || continue
   case "$selection" in " ") continue ;; esac

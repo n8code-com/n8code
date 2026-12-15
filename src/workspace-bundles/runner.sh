@@ -1,4 +1,46 @@
 failed=""
+
+# Declarative removal first: selections recorded in the state file but not
+# in the wanted list are uninstalled, then unmarked. Callers always pass
+# the full normalized selection, so required bundles (git, docker) never
+# appear here; the git/docker guard is defence in depth for direct runs.
+# A snapshot is read because unmarking rewrites the state file in place.
+installed_tmp="$(mktemp "${STATE_FILE}.XXXXXX")"
+cp "$STATE_FILE" "$installed_tmp"
+while IFS= read -r installed_selection; do
+  [ -n "$installed_selection" ] || continue
+  wanted=0
+  for selection in "$@"; do
+    [ "$selection" = "$installed_selection" ] && wanted=1
+  done
+  [ "$wanted" = 1 ] && continue
+  base="${installed_selection%%@*}"
+  version="${installed_selection#*@}"
+  [ "$version" = "$installed_selection" ] && version=""
+  case "$base" in
+    git|docker) log "keeping required bundle: $installed_selection"; continue ;;
+    build) uninstall_build "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    node) uninstall_node "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    python) uninstall_python "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    php) uninstall_php "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    java) uninstall_java "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    go) uninstall_go "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    rust) uninstall_rust "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    dotnet) uninstall_dotnet "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    postgres|mysql|mongo|redis|minio) uninstall_service "$installed_selection" "$base" "$version" || failed="$failed $installed_selection" ;;
+    desktop) uninstall_desktop "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    firefox) uninstall_firefox "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    chrome) uninstall_chrome "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    android) uninstall_android "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    *) log "no uninstaller for $base; leaving $installed_selection installed"; continue ;;
+  esac
+  case "$failed" in
+    *" $installed_selection"*) ;;
+    *) unmark_installed "$installed_selection" ;;
+  esac
+done <"$installed_tmp"
+rm -f "$installed_tmp"
+
 for selection in "$@"; do
   [ -n "$selection" ] || continue
   case "$selection" in " ") continue ;; esac

@@ -91,3 +91,60 @@ bundle_rust() {
 bundle_dotnet() {
   bundle_mise_tool "$1" dotnet "$2"
 }
+
+# --- uninstallers (exact inverses of the installers above) -----------------
+
+uninstall_build() {
+  local selection="$1"
+  log "removing build tools"
+  purge_packages build-essential gcc g++ make || return 1
+  ! have gcc && ! have make
+}
+
+uninstall_mise_tool() {
+  local selection="$1" tool="$2" version="$3" target
+  case "$version" in
+    ""|*[!A-Za-z0-9._-]*) target="$(mise_current "$tool")" ;;
+    *) target="$version" ;;
+  esac
+  log "removing $tool${target:+ $target}"
+  [ -n "$target" ] || return 0
+  if [ -x /home/dev/.local/bin/mise ]; then
+    runuser -u dev -- env HOME=/home/dev TOOL="$tool" TOOL_VERSION="$target" SHELL=/bin/bash bash -lc \
+      'export PATH="/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; mise use -g --remove "$TOOL" >/dev/null 2>&1 || true; mise uninstall -y "$TOOL@$TOOL_VERSION" >/dev/null 2>&1 || true' \
+      >/dev/null 2>&1 || true
+  fi
+  # Fallback when mise could not uninstall (e.g. broken shim): delete the
+  # recorded install dir directly so the runtime really is gone.
+  if [ -d "/home/dev/.local/share/mise/installs/$tool/$target" ]; then
+    rm -rf "/home/dev/.local/share/mise/installs/$tool/$target"
+  fi
+  [ ! -d "/home/dev/.local/share/mise/installs/$tool/$target" ]
+}
+
+uninstall_node() {
+  # pnpm lives in the Node prefix, so it goes with the mise uninstall.
+  uninstall_mise_tool "$1" node "$2"
+}
+
+uninstall_python() {
+  uninstall_mise_tool "$1" python "$2" || return 1
+  # uv was installed by the python bundle (ensure_uv); remove it with it.
+  rm -f /home/dev/.local/bin/uv
+}
+
+uninstall_java() {
+  uninstall_mise_tool "$1" java "$2"
+}
+
+uninstall_go() {
+  uninstall_mise_tool "$1" go "$2"
+}
+
+uninstall_rust() {
+  uninstall_mise_tool "$1" rust "$2"
+}
+
+uninstall_dotnet() {
+  uninstall_mise_tool "$1" dotnet "$2"
+}
