@@ -101,6 +101,7 @@ verify_image() {
   check "android bake script" 'test -x /usr/local/bin/n8code-android-bake'
   check "history helper" 'test -x /usr/local/bin/n8code-history'
   check "backup helper" 'test -x /usr/local/bin/n8code-backup'
+  check "git credential helper" 'test -x /usr/local/bin/n8code-git-credential'
   # Desktop and Android are bundles, so the base image must NOT carry them.
   check "desktop is not baked" '! command -v Xvnc'
   check "android is not baked" 'test ! -d /opt/android-sdk'
@@ -235,6 +236,7 @@ push "$REPO_ROOT/workspace/deploy/n8code-deploy" /tmp/n8code-deploy
 push "$REPO_ROOT/workspace/agent/agent.mjs" /tmp/n8code-agent
 push "$REPO_ROOT/scripts/workspace-android-bake.sh" /tmp/n8code-android-bake
 push "$REPO_ROOT/scripts/workspace-bundles.sh" /tmp/n8code-bundles
+push "$REPO_ROOT/workspace/config/n8code-git-credential" /tmp/n8code-git-credential
 
 inside install -m 0755 /tmp/n8code-history /usr/local/bin/n8code-history
 inside install -m 0755 /tmp/n8code-backup /usr/local/bin/n8code-backup
@@ -242,6 +244,7 @@ inside install -m 0755 /tmp/n8code-deploy /usr/local/bin/n8code-deploy
 inside install -m 0755 /tmp/n8code-agent /usr/local/bin/n8code-agent
 inside install -m 0755 /tmp/n8code-android-bake /usr/local/bin/n8code-android-bake
 inside install -m 0755 /tmp/n8code-bundles /usr/local/bin/n8code-bundles
+inside install -m 0755 /tmp/n8code-git-credential /usr/local/bin/n8code-git-credential
 
 log "Applying the workspace profile"
 inside bash /tmp/workspace-inplace.sh
