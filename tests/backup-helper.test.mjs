@@ -20,7 +20,14 @@ function run(request) {
   const result = spawnSync(HELPER, [], {
     input: JSON.stringify(request),
     encoding: "utf8",
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    // The helper runs as root in the workspace and defaults its restic
+    // cache under /var/cache; CI runners are unprivileged, so point the
+    // cache at the temp dir (validation exits before restic does work).
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      RESTIC_CACHE_DIR: path.join(dir, "cache"),
+    },
   })
   fs.rmSync(dir, { recursive: true, force: true })
   return result
