@@ -67,6 +67,7 @@ Usage:
                                   X = host | image (default) | all
   n8code uninstall                Remove everything n8code installed on this host
   n8code enable-updates           Allow the key-only host user to run updates
+  n8code reboot                     Reboot this server (scheduled detached)
   n8code status                   Show the installed image/profile/user
 
 Install options:

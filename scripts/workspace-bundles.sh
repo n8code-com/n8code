@@ -4,7 +4,7 @@
 #   sudo n8code-bundles git build node@26 python@3.15 desktop firefox
 #
 # Versioned bundles use `id@version` (for example `node@26`, `python@3.15`).
-# Bundles without a version selector use their bare id (`firefox`, `chrome`).
+# Bundles without a version selector use their bare id (`firefox`, `edge`).
 #
 # The golden image carries only the base runtime. Every bundle here is
 # idempotent: a bundle that is already present at the requested version is
@@ -528,6 +528,60 @@ bundle_chrome() {
   mark_installed chrome
 }
 
+bundle_edge() {
+  if have microsoft-edge; then
+    mark_installed edge
+    return 0
+  fi
+  log "installing Microsoft Edge"
+  install -d -m 0755 /etc/apt/keyrings
+  if [ ! -s /etc/apt/keyrings/microsoft-edge.gpg ]; then
+    curl --proto '=https' --tlsv1.2 -fsSL https://packages.microsoft.com/keys/microsoft.asc \
+      | gpg --dearmor --yes -o /etc/apt/keyrings/microsoft-edge.gpg >/dev/null 2>&1 \
+      || { unmark_installed edge; return 1; }
+  fi
+  printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/microsoft-edge.gpg] https://packages.microsoft.com/repos/edge stable main\n' \
+    >/etc/apt/sources.list.d/microsoft-edge.list
+  N8CODE_APT_UPDATED=0
+  apt_update_once || true
+  if ! pkg microsoft-edge-stable >/dev/null 2>&1; then
+    log "could not install Microsoft Edge"
+    return 1
+  fi
+  if ! have microsoft-edge; then
+    log "Microsoft Edge binary is missing after install"
+    return 1
+  fi
+  mark_installed edge
+}
+
+bundle_opera() {
+  if have opera; then
+    mark_installed opera
+    return 0
+  fi
+  log "installing Opera"
+  install -d -m 0755 /etc/apt/keyrings
+  if [ ! -s /etc/apt/keyrings/opera.gpg ]; then
+    curl --proto '=https' --tlsv1.2 -fsSL https://deb.opera.com/archive.key \
+      | gpg --dearmor --yes -o /etc/apt/keyrings/opera.gpg >/dev/null 2>&1 \
+      || { unmark_installed opera; return 1; }
+  fi
+  printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/opera.gpg] https://deb.opera.com/opera-stable/ stable non-free\n' \
+    >/etc/apt/sources.list.d/opera-stable.list
+  N8CODE_APT_UPDATED=0
+  apt_update_once || true
+  if ! pkg opera-stable >/dev/null 2>&1; then
+    log "could not install Opera"
+    return 1
+  fi
+  if ! have opera; then
+    log "Opera binary is missing after install"
+    return 1
+  fi
+  mark_installed opera
+}
+
 bundle_android() {
   if [ -d /opt/android-sdk ] && [ -d /home/dev/.android/avd ]; then
     mark_installed android
@@ -560,6 +614,24 @@ uninstall_chrome() {
   rm -f /etc/apt/sources.list.d/google-chrome.list \
     /etc/apt/keyrings/google-chrome.gpg
   ! have google-chrome && ! have google-chrome-stable
+}
+
+uninstall_edge() {
+  local selection="$1"
+  log "removing Microsoft Edge"
+  purge_packages microsoft-edge-stable || return 1
+  rm -f /etc/apt/sources.list.d/microsoft-edge.list \
+    /etc/apt/keyrings/microsoft-edge.gpg
+  ! have microsoft-edge
+}
+
+uninstall_opera() {
+  local selection="$1"
+  log "removing Opera"
+  purge_packages opera-stable || return 1
+  rm -f /etc/apt/sources.list.d/opera-stable.list \
+    /etc/apt/keyrings/opera.gpg
+  ! have opera
 }
 
 uninstall_android() {
@@ -602,6 +674,8 @@ while IFS= read -r installed_selection; do
     desktop) uninstall_desktop "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
     firefox) uninstall_firefox "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
     chrome) uninstall_chrome "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    edge) uninstall_edge "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    opera) uninstall_opera "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
     android) uninstall_android "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
     *) log "no uninstaller for $base; leaving $installed_selection installed"; continue ;;
   esac
@@ -633,6 +707,8 @@ for selection in "$@"; do
     desktop) bundle_desktop || failed="$failed $selection" ;;
     firefox) bundle_firefox || failed="$failed $selection" ;;
     chrome) bundle_chrome || failed="$failed $selection" ;;
+    edge) bundle_edge || failed="$failed $selection" ;;
+    opera) bundle_opera || failed="$failed $selection" ;;
     android) bundle_android || failed="$failed $selection" ;;
     *) log "unknown bundle: $selection" ;;
   esac

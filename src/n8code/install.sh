@@ -4,6 +4,7 @@ case "$COMMAND" in
   update) shift; run_update "$@"; exit 0 ;;
   uninstall|remove) shift; run_uninstall "$@"; exit 0 ;;
   enable-updates) shift; run_enable_updates "$@"; exit 0 ;;
+  reboot) shift; run_reboot "$@"; exit 0 ;;
   status) run_status; exit 0 ;;
   -h|--help|help) usage; exit 0 ;;
   --*) : ;;

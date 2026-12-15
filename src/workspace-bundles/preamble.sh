@@ -4,7 +4,7 @@
 #   sudo n8code-bundles git build node@26 python@3.15 desktop firefox
 #
 # Versioned bundles use `id@version` (for example `node@26`, `python@3.15`).
-# Bundles without a version selector use their bare id (`firefox`, `chrome`).
+# Bundles without a version selector use their bare id (`firefox`, `edge`).
 #
 # The golden image carries only the base runtime. Every bundle here is
 # idempotent: a bundle that is already present at the requested version is

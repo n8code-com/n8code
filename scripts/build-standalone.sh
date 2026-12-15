@@ -90,6 +90,7 @@ build n8code \
   src/n8code/update.sh \
   src/n8code/uninstall.sh \
   src/n8code/enable-updates.sh \
+  src/n8code/reboot.sh \
   src/n8code/install.sh
 
 build scripts/workspace-inplace.sh \

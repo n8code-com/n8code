@@ -67,6 +67,7 @@ Usage:
                                   X = host | image (default) | all
   n8code uninstall                Remove everything n8code installed on this host
   n8code enable-updates           Allow the key-only host user to run updates
+  n8code reboot                     Reboot this server (scheduled detached)
   n8code status                   Show the installed image/profile/user
 
 Install options:
@@ -540,18 +541,19 @@ run_enable_updates() {
   id -u "$user" >/dev/null 2>&1 || die "The host user ${user} does not exist."
   install -d -m 0755 /etc/sudoers.d
   # Without an explicit argument list sudoers allows ANY arguments after the
-  # command. List the exact update scopes the control plane calls and the one
-  # detached teardown command, validate the file before installing it, and
+  # command. List the exact update scopes the control plane calls, the one
+  # detached teardown command and reboot, validate the file before installing it, and
   # install it atomically in the same directory (visudo checks the temp file in
   # place, so a syntax error can never remove the working rule).
   local temp_rule
   temp_rule="$(mktemp /etc/sudoers.d/n8code-update.XXXXXX)"
   cat >"$temp_rule" <<EOF
-# Managed by n8code: passwordless host updates and teardown for the key-only
-# host user. Both commands only run code the control plane publishes.
+# Managed by n8code: passwordless host updates, teardown and reboot for the
+# key-only host user. All commands only run code the control plane publishes.
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope host
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope image
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code reboot
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code uninstall --force --yes --detached
 EOF
   chmod 0440 "$temp_rule"
@@ -563,12 +565,30 @@ EOF
   log "n8code update is now passwordless for ${user}"
 }
 
+run_reboot() {
+  [ "$(id -u)" -eq 0 ] || die "Run as root: sudo n8code reboot"
+  [ "$#" -eq 0 ] || die "Unknown option: $1 (use --help)"
+  log "Rebooting this server in 2 seconds"
+  # Detached transient unit: survives this SSH session closing (and the
+  # control plane, when it runs on this host, going down with it). This
+  # command exits before the machine does, so callers get a clean success
+  # and can poll for the host to return.
+  if command -v systemd-run >/dev/null 2>&1; then
+    systemd-run --no-block --collect --unit=n8code-reboot \
+      /bin/bash -c 'sleep 2; systemctl reboot' >/dev/null 2>&1 \
+      || die "Could not schedule the reboot"
+  else
+    setsid /bin/bash -c 'sleep 2; systemctl reboot' >/dev/null 2>&1 </dev/null &
+  fi
+  echo "reboot scheduled"
+}
 COMMAND="${1:-install}"
 case "$COMMAND" in
   install|enroll) [ "$#" -gt 0 ] && shift ;;
   update) shift; run_update "$@"; exit 0 ;;
   uninstall|remove) shift; run_uninstall "$@"; exit 0 ;;
   enable-updates) shift; run_enable_updates "$@"; exit 0 ;;
+  reboot) shift; run_reboot "$@"; exit 0 ;;
   status) run_status; exit 0 ;;
   -h|--help|help) usage; exit 0 ;;
   --*) : ;;

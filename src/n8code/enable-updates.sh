@@ -21,18 +21,19 @@ run_enable_updates() {
   id -u "$user" >/dev/null 2>&1 || die "The host user ${user} does not exist."
   install -d -m 0755 /etc/sudoers.d
   # Without an explicit argument list sudoers allows ANY arguments after the
-  # command. List the exact update scopes the control plane calls and the one
-  # detached teardown command, validate the file before installing it, and
+  # command. List the exact update scopes the control plane calls, the one
+  # detached teardown command and reboot, validate the file before installing it, and
   # install it atomically in the same directory (visudo checks the temp file in
   # place, so a syntax error can never remove the working rule).
   local temp_rule
   temp_rule="$(mktemp /etc/sudoers.d/n8code-update.XXXXXX)"
   cat >"$temp_rule" <<EOF
-# Managed by n8code: passwordless host updates and teardown for the key-only
-# host user. Both commands only run code the control plane publishes.
+# Managed by n8code: passwordless host updates, teardown and reboot for the
+# key-only host user. All commands only run code the control plane publishes.
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope host
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope image
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code reboot
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code uninstall --force --yes --detached
 EOF
   chmod 0440 "$temp_rule"

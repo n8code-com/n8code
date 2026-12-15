@@ -186,4 +186,24 @@ elif id -u dev >/dev/null 2>&1 && [ -f /usr/share/applications/google-chrome.des
     runuser -u dev -- env HOME=/home/dev xdg-settings set default-web-browser \
       google-chrome.desktop >/dev/null 2>&1 || true
   fi
+elif id -u dev >/dev/null 2>&1 && [ -f /usr/share/applications/microsoft-edge.desktop ]; then
+  install -d -m 0755 -o dev -g dev /home/dev/.config
+  if command -v xdg-mime >/dev/null 2>&1; then
+    runuser -u dev -- env HOME=/home/dev xdg-mime default microsoft-edge.desktop \
+      x-scheme-handler/http x-scheme-handler/https text/html >/dev/null 2>&1 || true
+  fi
+  if command -v xdg-settings >/dev/null 2>&1; then
+    runuser -u dev -- env HOME=/home/dev xdg-settings set default-web-browser \
+      microsoft-edge.desktop >/dev/null 2>&1 || true
+  fi
+elif id -u dev >/dev/null 2>&1 && [ -f /usr/share/applications/opera.desktop ]; then
+  install -d -m 0755 -o dev -g dev /home/dev/.config
+  if command -v xdg-mime >/dev/null 2>&1; then
+    runuser -u dev -- env HOME=/home/dev xdg-mime default opera.desktop \
+      x-scheme-handler/http x-scheme-handler/https text/html >/dev/null 2>&1 || true
+  fi
+  if command -v xdg-settings >/dev/null 2>&1; then
+    runuser -u dev -- env HOME=/home/dev xdg-settings set default-web-browser \
+      opera.desktop >/dev/null 2>&1 || true
+  fi
 fi

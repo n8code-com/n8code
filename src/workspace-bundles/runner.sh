@@ -31,6 +31,8 @@ while IFS= read -r installed_selection; do
     desktop) uninstall_desktop "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
     firefox) uninstall_firefox "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
     chrome) uninstall_chrome "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    edge) uninstall_edge "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    opera) uninstall_opera "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
     android) uninstall_android "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
     *) log "no uninstaller for $base; leaving $installed_selection installed"; continue ;;
   esac
@@ -62,6 +64,8 @@ for selection in "$@"; do
     desktop) bundle_desktop || failed="$failed $selection" ;;
     firefox) bundle_firefox || failed="$failed $selection" ;;
     chrome) bundle_chrome || failed="$failed $selection" ;;
+    edge) bundle_edge || failed="$failed $selection" ;;
+    opera) bundle_opera || failed="$failed $selection" ;;
     android) bundle_android || failed="$failed $selection" ;;
     *) log "unknown bundle: $selection" ;;
   esac

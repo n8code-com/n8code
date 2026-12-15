@@ -1,9 +1,11 @@
 name: publish
 
-# get.n8code.com is a mirror of this repository. Every push to main copies the
-# installer, the host installer and the image manifest into the public S3 bucket
-# behind CloudFront, so refreshing the installer never needs a control-plane
-# deploy.
+# get.n8code.com is a mirror of this repository. A push to main only VERIFIES
+# the engine (the commit gets a pass/fail signal); it does not publish. The
+# installer, host installer and image manifest reach the public S3 bucket
+# behind CloudFront only when this workflow is dispatched manually, or from
+# the final job of the private repo's Deploy All pipeline — so a broken or
+# half-reviewed engine can never go live ahead of the API/website/desktop.
 #
 # Required repository secrets:
 #   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY  key with s3:PutObject on the bucket
@@ -79,7 +81,9 @@ jobs:
 
   publish:
     needs: verify
-    if: github.event_name != 'pull_request'
+    # Pushes and PRs verify only. Publishing is manual (workflow_dispatch
+    # here) or the last Deploy All job in the private repo.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

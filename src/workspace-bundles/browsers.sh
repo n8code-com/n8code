@@ -70,6 +70,60 @@ bundle_chrome() {
   mark_installed chrome
 }
 
+bundle_edge() {
+  if have microsoft-edge; then
+    mark_installed edge
+    return 0
+  fi
+  log "installing Microsoft Edge"
+  install -d -m 0755 /etc/apt/keyrings
+  if [ ! -s /etc/apt/keyrings/microsoft-edge.gpg ]; then
+    curl --proto '=https' --tlsv1.2 -fsSL https://packages.microsoft.com/keys/microsoft.asc \
+      | gpg --dearmor --yes -o /etc/apt/keyrings/microsoft-edge.gpg >/dev/null 2>&1 \
+      || { unmark_installed edge; return 1; }
+  fi
+  printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/microsoft-edge.gpg] https://packages.microsoft.com/repos/edge stable main\n' \
+    >/etc/apt/sources.list.d/microsoft-edge.list
+  N8CODE_APT_UPDATED=0
+  apt_update_once || true
+  if ! pkg microsoft-edge-stable >/dev/null 2>&1; then
+    log "could not install Microsoft Edge"
+    return 1
+  fi
+  if ! have microsoft-edge; then
+    log "Microsoft Edge binary is missing after install"
+    return 1
+  fi
+  mark_installed edge
+}
+
+bundle_opera() {
+  if have opera; then
+    mark_installed opera
+    return 0
+  fi
+  log "installing Opera"
+  install -d -m 0755 /etc/apt/keyrings
+  if [ ! -s /etc/apt/keyrings/opera.gpg ]; then
+    curl --proto '=https' --tlsv1.2 -fsSL https://deb.opera.com/archive.key \
+      | gpg --dearmor --yes -o /etc/apt/keyrings/opera.gpg >/dev/null 2>&1 \
+      || { unmark_installed opera; return 1; }
+  fi
+  printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/opera.gpg] https://deb.opera.com/opera-stable/ stable non-free\n' \
+    >/etc/apt/sources.list.d/opera-stable.list
+  N8CODE_APT_UPDATED=0
+  apt_update_once || true
+  if ! pkg opera-stable >/dev/null 2>&1; then
+    log "could not install Opera"
+    return 1
+  fi
+  if ! have opera; then
+    log "Opera binary is missing after install"
+    return 1
+  fi
+  mark_installed opera
+}
+
 bundle_android() {
   if [ -d /opt/android-sdk ] && [ -d /home/dev/.android/avd ]; then
     mark_installed android
@@ -102,6 +156,24 @@ uninstall_chrome() {
   rm -f /etc/apt/sources.list.d/google-chrome.list \
     /etc/apt/keyrings/google-chrome.gpg
   ! have google-chrome && ! have google-chrome-stable
+}
+
+uninstall_edge() {
+  local selection="$1"
+  log "removing Microsoft Edge"
+  purge_packages microsoft-edge-stable || return 1
+  rm -f /etc/apt/sources.list.d/microsoft-edge.list \
+    /etc/apt/keyrings/microsoft-edge.gpg
+  ! have microsoft-edge
+}
+
+uninstall_opera() {
+  local selection="$1"
+  log "removing Opera"
+  purge_packages opera-stable || return 1
+  rm -f /etc/apt/sources.list.d/opera-stable.list \
+    /etc/apt/keyrings/opera.gpg
+  ! have opera
 }
 
 uninstall_android() {

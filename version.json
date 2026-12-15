@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.15.3",
+  "version": "2026.12.16.1",
   "image": "2026.12.15.3",
   "notes": "Human-readable release numbers, no hashes. Bump `version` for any change to the CLI, the host installer or the workspace runtime. Bump `image` only when the image build inputs change: scripts/build-image.sh, versions.json or workspace/. A host rebuilds the image only when its `image` version differs from the one recorded in /etc/n8code/host.env."
 }
