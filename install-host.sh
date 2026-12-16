@@ -1098,6 +1098,16 @@ if [ "$DOCKER_RUNTIME" = "1" ]; then
   fi
 fi
 
+# Root-owned checkpoint restore helper: Docker 27's checkpoint commit to
+# containerd is racy and an orphaned blob blocks every retry, so restoring
+# needs a root step that prunes it. The host user gets this one command only.
+if [ -f "$ENGINE_DIR/scripts/n8code-checkpoint-restore.sh" ]; then
+  install -m 0755 "$ENGINE_DIR/scripts/n8code-checkpoint-restore.sh" /usr/local/bin/n8code-checkpoint-restore
+  printf '%s\n' "${SSH_USER} ALL=(root) NOPASSWD: /usr/local/bin/n8code-checkpoint-restore" \
+    > /etc/sudoers.d/n8code-checkpoint-restore
+  chmod 0440 /etc/sudoers.d/n8code-checkpoint-restore
+fi
+
 # ---------------------------------------------------------------------------
 # fail2ban: 3 failed SSH passwords per IP per 24h, ban for 24h
 # ---------------------------------------------------------------------------
