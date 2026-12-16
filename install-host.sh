@@ -40,6 +40,9 @@ SSH_PUBKEY_FILE="${N8CODE_SSH_PUBKEY_FILE:-}"
 SSH_PUBKEY="${N8CODE_SSH_PUBKEY:-}"
 ADMIN_CIDR="${N8CODE_ADMIN_CIDR:-}"
 ENABLE_FAIL2BAN="${N8CODE_FAIL2BAN:-1}"
+# Workspace hosts run dockerd on the host (Docker runtime). Set
+# N8CODE_DOCKER_RUNTIME=0 or --no-docker-runtime for control-plane-only hosts.
+DOCKER_RUNTIME="${N8CODE_DOCKER_RUNTIME:-1}"
 ENABLE_FORWARD_UNIT="${N8CODE_FORWARD_UNIT:-1}"
 DISABLE_UFW="${N8CODE_DISABLE_UFW:-0}"
 ASSUME_YES="${N8CODE_ASSUME_YES:-0}"
@@ -150,6 +153,7 @@ Options:
   --ssh-pubkey KEY        Public key text (alternative to --ssh-pubkey-file)
   --admin-cidr CIDR       Extra fail2ban ignoreip entry (repeatable with commas)
   --skip-fail2ban         Do not install/configure fail2ban
+  --no-docker-runtime     Do not install the host Docker workspace runtime
   --no-forward-unit       Do not install the Incus bridge FORWARD unit
   --disable-ufw           Stop and disable ufw on the host (off by default)
   --update                Re-apply the profile/units/user to an existing host
@@ -184,6 +188,7 @@ while [ $# -gt 0 ]; do
     --ssh-pubkey) SSH_PUBKEY="$2"; shift 2 ;;
     --admin-cidr) ADMIN_CIDR="$2"; shift 2 ;;
     --skip-fail2ban) ENABLE_FAIL2BAN=0; shift ;;
+    --no-docker-runtime) DOCKER_RUNTIME=0; shift ;;
     --no-forward-unit) ENABLE_FORWARD_UNIT=0; shift ;;
     --disable-ufw) DISABLE_UFW=1; shift ;;
     --update) UPDATE=1; shift ;;
@@ -1074,6 +1079,19 @@ if [ "$SSH_HOME" = "/home/${SSH_USER}" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Docker workspace runtime (docker 27.x + CRIU on the host)
+# ---------------------------------------------------------------------------
+if [ "$DOCKER_RUNTIME" = "1" ]; then
+  DOCKER_SETUP="$(cd "$(dirname "$0")" && pwd)/scripts/docker-host-setup.sh"
+  if [ -f "$DOCKER_SETUP" ]; then
+    log "Installing the Docker workspace runtime (docker 27.x + CRIU)"
+    bash "$DOCKER_SETUP"
+  else
+    warn "scripts/docker-host-setup.sh not found next to install-host.sh; skipping the Docker runtime (workspaces stay on the Incus runtime until the next update from a full engine checkout)."
+  fi
+fi
+
+# ---------------------------------------------------------------------------
 # fail2ban: 3 failed SSH passwords per IP per 24h, ban for 24h
 # ---------------------------------------------------------------------------
 if [ "$ENABLE_FAIL2BAN" = "1" ] && command -v fail2ban-client >/dev/null 2>&1; then
@@ -1128,6 +1146,7 @@ host_env_line N8CODE_POOL "$POOL_NAME"
 host_env_line N8CODE_POOL_PATH "$POOL_PATH"
 host_env_line N8CODE_LOOP_DEVICE "$LOOP_DEVICE"
 host_env_line N8CODE_SSH_USER "$SSH_USER"
+host_env_line N8CODE_DOCKER_RUNTIME "$DOCKER_RUNTIME"
 host_env_line N8CODE_IMAGE_FILE ""
 host_env_line N8CODE_IMAGE_VERSION "${IMAGE_VERSION:-built}"
 host_env_line N8CODE_ENGINE_VERSION "$ENGINE_VERSION"
