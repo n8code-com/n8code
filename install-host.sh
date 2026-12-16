@@ -1058,9 +1058,18 @@ if [ "$(getent passwd "$SSH_USER" | cut -d: -f7)" = "/usr/sbin/nologin" ]; then
 fi
 install -d -m 0700 -o "$SSH_USER" -g "$SSH_USER" "${SSH_HOME}/.ssh"
 touch "${SSH_HOME}/.ssh/authorized_keys"
-if ! grep -qxF "$SSH_PUBKEY" "${SSH_HOME}/.ssh/authorized_keys"; then
-  printf '%s\n' "$SSH_PUBKEY" >> "${SSH_HOME}/.ssh/authorized_keys"
-fi
+# authorized_keys can hold hundreds of keys (>100 KB); passing the whole file
+# as one grep argument fails with "Argument list too long". Handle one key at
+# a time instead.
+KEY_TMP="$(mktemp)"
+printf '%s\n' "$SSH_PUBKEY" >"$KEY_TMP"
+while IFS= read -r new_key; do
+  [ -n "$new_key" ] || continue
+  if ! grep -qxF -e "$new_key" "${SSH_HOME}/.ssh/authorized_keys"; then
+    printf '%s\n' "$new_key" >> "${SSH_HOME}/.ssh/authorized_keys"
+  fi
+done <"$KEY_TMP"
+rm -f "$KEY_TMP"
 # Only migrate the same app user's key from its previous home. Do not copy keys
 # from every /home/* user into the Incus-admin account: that turns any local
 # account's key into host control.
@@ -1085,7 +1094,7 @@ if [ "$DOCKER_RUNTIME" = "1" ]; then
   DOCKER_SETUP="$(cd "$(dirname "$0")" && pwd)/scripts/docker-host-setup.sh"
   if [ -f "$DOCKER_SETUP" ]; then
     log "Installing the Docker workspace runtime (docker 27.x + CRIU)"
-    bash "$DOCKER_SETUP"
+    N8CODE_SSH_USER="$SSH_USER" bash "$DOCKER_SETUP"
   else
     warn "scripts/docker-host-setup.sh not found next to install-host.sh; skipping the Docker runtime (workspaces stay on the Incus runtime until the next update from a full engine checkout)."
   fi

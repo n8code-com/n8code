@@ -31,14 +31,28 @@ apt-get install -y ca-certificates curl gnupg >/dev/null
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL "https://download.docker.com/linux/${ID}/gpg" -o /etc/apt/keyrings/docker.asc
 chmod a+r /etc/apt/keyrings/docker.asc
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${ID} ${VERSION_CODENAME} stable" \
-  > /etc/apt/sources.list.d/docker.list
-apt-get update -qq
 
+# Docker may not publish a repository for a brand-new distribution release
+# (Ubuntu 26.04 has none yet). Try the native release first, then the newest
+# LTS repository: the packages are forward compatible.
 # Pin the newest 27.x: 29.x cannot restore checkpoints.
-version="$(apt-cache madison docker-ce \
-  | grep -oE "5:27\.[0-9]+\.[0-9]+-[0-9]+~${ID}\.${VERSION_ID}~${VERSION_CODENAME}" \
-  | head -1 || true)"
+version=""
+pin_docker_repo() {
+  local repo_dist="$1" repo_codename="$2" repo_version="$3"
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${repo_dist} ${repo_codename} stable" \
+    > /etc/apt/sources.list.d/docker.list
+  apt-get update -qq 2>/dev/null || return 1
+  version="$(apt-cache madison docker-ce \
+    | grep -oE "5:27\.[0-9]+\.[0-9]+-[0-9]+~${repo_dist}\.${repo_version}~${repo_codename}" \
+    | head -1 || true)"
+  [ -n "$version" ]
+}
+if ! pin_docker_repo "$ID" "$VERSION_CODENAME" "$VERSION_ID"; then
+  case "$ID" in
+    ubuntu) pin_docker_repo ubuntu noble 24.04 || true ;;
+    debian) pin_docker_repo debian bookworm 12 || true ;;
+  esac
+fi
 if [ -z "$version" ]; then
   echo "docker-host-setup: no docker-ce 27.x available for ${ID} ${VERSION_ID}" >&2
   exit 1
@@ -64,8 +78,9 @@ done
 docker info >/dev/null
 
 # The control-plane SSH user manages dockerd; nobody else gets the socket.
-if id n8code >/dev/null 2>&1; then
-  usermod -aG docker n8code
+HOST_USER="${N8CODE_SSH_USER:-n8code}"
+if id "$HOST_USER" >/dev/null 2>&1; then
+  usermod -aG docker "$HOST_USER"
 fi
 
 docker --version
