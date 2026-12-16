@@ -54,7 +54,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Boot persistence: btrfs loop before Incus, bridge forwarding after Docker
+# Boot persistence: pool loop device before Incus, bridge forwarding after Docker
 # ---------------------------------------------------------------------------
 UNIT_CHANGED=0
 write_unit() {

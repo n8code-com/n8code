@@ -1,8 +1,11 @@
 # ---------------------------------------------------------------------------
 # Distribution support
 # ---------------------------------------------------------------------------
-# Three package families are supported. The storage pool picks btrfs where the
-# kernel has it and LVM-thin where it does not (the RHEL family dropped btrfs).
+# Three package families are supported. The storage pool is LVM-thin with
+# ext4 volumes on every family by default: workspace filesystems then report
+# ext4 (which the Android emulator's file-backed quickboot requires) and df
+# agrees with per-volume free space. btrfs stays available as an explicit
+# opt-in via --pool-driver btrfs / N8CODE_POOL_DRIVER=btrfs.
 DISTRO_FAMILY=""
 case "${ID:-}" in
   ubuntu|debian|linuxmint|pop) DISTRO_FAMILY=debian ;;
@@ -17,9 +20,9 @@ case "${ID:-}" in
     esac
     ;;
 esac
-case "$DISTRO_FAMILY" in
-  rhel) POOL_DRIVER="lvm" ;;
-  *) POOL_DRIVER="btrfs" ;;
+case "$POOL_DRIVER" in
+  lvm|btrfs) ;;
+  *) die "Unsupported pool driver '$POOL_DRIVER' (expected lvm or btrfs)" ;;
 esac
 # Volume group the LVM pool lives in; created by this installer when missing.
 LVM_VG="${N8CODE_LVM_VG:-n8code}"
@@ -66,6 +69,16 @@ fi
 # copies unrelated users' credentials into the Incus-admin host user. Only the
 # app user's key and the invoking sudo user's key are valid sources.
 [ -n "$SSH_PUBKEY" ] || die "Provide --ssh-pubkey-file or --ssh-pubkey for the ${SSH_USER} user."
+
+# Incus create-type commands (storage create, profile create, launch, ... )
+# read their configuration from stdin when it is a pipe, and block until EOF.
+# Under scripted ssh the channel stdin is an open pipe that never EOFs, which
+# hung installs indefinitely (proven on a cx23 test server, 2026-12-16:
+# storage create and profile create both stuck in pipe_read). Non-interactive
+# runs therefore detach stdin; an interactive terminal keeps its prompts.
+if [ "$ASSUME_YES" = "1" ] || [ ! -t 0 ]; then
+  exec </dev/null
+fi
 
 if [ "$ASSUME_YES" != "1" ]; then
   if [ "$UPDATE" = "1" ]; then

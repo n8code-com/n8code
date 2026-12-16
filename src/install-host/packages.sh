@@ -17,11 +17,11 @@ case "$DISTRO_FAMILY" in
       fi
     done
     pkg_install ca-certificates curl git gnupg lsb-release jq python3-minimal \
-      btrfs-progs util-linux iptables iproute2 \
+      btrfs-progs lvm2 util-linux iptables iproute2 \
       openssh-server fail2ban systemd
     ;;
   rhel)
-    # No btrfs in the RHEL kernel: the pool is LVM-thin, so lvm2 is required.
+    # The pool is LVM-thin (ext4 volumes), so lvm2 is required.
     pkg_install ca-certificates curl git gnupg2 jq util-linux lvm2 \
       iptables iproute openssh-server systemd \
       || die "Could not install the base packages. Enable the base and updates repositories first."

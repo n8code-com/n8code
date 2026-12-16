@@ -9,7 +9,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Storage pool: btrfs loop where the kernel has btrfs, LVM-thin otherwise
+# Storage pool: LVM-thin loop by default (ext4 volumes), btrfs on request
 # ---------------------------------------------------------------------------
 mkdir -p "$(dirname "$POOL_PATH")"
 if [ ! -f "$POOL_PATH" ]; then
@@ -63,7 +63,10 @@ else
   create_error=""
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
     # The Incus storage-create CLI can stay attached after the pool is created;
-    # tolerate a timeout and verify the result afterwards.
+    # tolerate a timeout and verify the result afterwards. Stdin comes from
+    # /dev/null: the lvm create can block forever reading a confirmation
+    # prompt from an inherited pipe (proven on Ubuntu 24.04 cx23, 2026-12-16;
+    # each retry then burned the full 300s timeout).
     if [ "$POOL_DRIVER" = "lvm" ]; then
       # Incus 6.x mishandles a raw block device for the LVM driver ("Failed to
       # wipe headers from disk \"<pool>\""), so create the volume group here and
@@ -71,10 +74,10 @@ else
       pvcreate -y "$LOOP_DEVICE" >/dev/null 2>&1 || true
       vgcreate "$LVM_VG" "$LOOP_DEVICE" >/dev/null 2>&1 || true
       create_error="$(timeout 300 incus storage create "$POOL_NAME" lvm \
-        "source=${LVM_VG}" lvm.thinpool_name=n8code 2>&1)" || true
+        "source=${LVM_VG}" lvm.thinpool_name=n8code </dev/null 2>&1)" || true
     else
       create_error="$(timeout 300 incus storage create "$POOL_NAME" btrfs \
-        "source=${LOOP_DEVICE}" source.wipe=true 2>&1)" || true
+        "source=${LOOP_DEVICE}" source.wipe=true </dev/null 2>&1)" || true
     fi
     if incus storage list --format csv -c n | grep -qx "$POOL_NAME"; then
       create_error=""
@@ -94,12 +97,13 @@ if [ "$POOL_DRIVER" = "lvm" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Grow the btrfs loop pool into the host's unused disk
+# Grow the loop pool into the host's unused disk
 # ---------------------------------------------------------------------------
 # The original 30G loop image left most VPS disks unused. Grow it on every
 # install and update, always leaving a host reserve and never shrinking.
-# `truncate` only extends the sparse loop file; btrfs allocates the new blocks
-# as they are written. Existing containers and their data are untouched.
+# `truncate` only extends the sparse loop file; the pool allocates blocks as
+# they are written (btrfs subvolumes, or the LVM thin pool). Existing
+# containers and their data are untouched.
 grow_pool() {
   local loopdev mountpoint current_kb avail_kb total_kb reserve_kb grow_kb target_kb cap_kb
   [ -f "$POOL_PATH" ] || return 0

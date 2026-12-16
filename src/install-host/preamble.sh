@@ -2,7 +2,7 @@
 # Install a N8code Incus host on a clean Ubuntu server.
 #
 # This script is intentionally host-only: it installs and configures Incus,
-# the btrfs storage pool, the n8code-ws profile, the key-only n8code SSH user,
+# the lvmthin storage pool, the n8code-ws profile, the key-only n8code SSH user,
 # fail2ban and the boot-persistence units. It imports the golden workspace
 # image from a local tarball (or an Incus remote) and never installs Docker on
 # the host.
@@ -34,6 +34,7 @@ POOL_NAME="${N8CODE_POOL:-fast}"
 POOL_SIZE="${N8CODE_POOL_SIZE:-30G}"
 POOL_RESERVE_GB="${N8CODE_POOL_RESERVE_GB:-10}"
 POOL_PATH="${N8CODE_POOL_PATH:-/var/lib/incus/fast.img}"
+POOL_DRIVER="${N8CODE_POOL_DRIVER:-lvm}"
 SSH_USER="${N8CODE_SSH_USER:-n8code}"
 SSH_PUBKEY_FILE="${N8CODE_SSH_PUBKEY_FILE:-}"
 SSH_PUBKEY="${N8CODE_SSH_PUBKEY:-}"
@@ -142,6 +143,7 @@ Options:
   --profile NAME          Instance profile (default: n8code-ws)
   --pool NAME             Storage pool (default: fast)
   --pool-size SIZE        Initial loop image size (default: 30G)
+  --pool-driver DRIVER    Storage pool driver: lvm (default) or btrfs
   --pool-path PATH        Loop image path (default: /var/lib/incus/fast.img)
   --ssh-user NAME         App SSH user (default: n8code)
   --ssh-pubkey-file PATH  Public key for the app user
@@ -175,6 +177,7 @@ while [ $# -gt 0 ]; do
     --profile) PROFILE_NAME="$2"; shift 2 ;;
     --pool) POOL_NAME="$2"; shift 2 ;;
     --pool-size) POOL_SIZE="$2"; shift 2 ;;
+    --pool-driver) POOL_DRIVER="$2"; shift 2 ;;
     --pool-path) POOL_PATH="$2"; shift 2 ;;
     --ssh-user) SSH_USER="$2"; shift 2 ;;
     --ssh-pubkey-file) SSH_PUBKEY_FILE="$2"; shift 2 ;;
