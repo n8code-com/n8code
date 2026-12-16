@@ -13,7 +13,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl dbus-x11 procps x11-utils x11-xserver-utils xauth \
+      ca-certificates curl dbus-x11 openssl procps x11-utils x11-xserver-utils xauth \
       xfce4 xfce4-terminal \
  && curl -fsSL -o /tmp/kasmvnc.deb \
       "https://github.com/kasmtech/KasmVNC/releases/download/v1.5.2/kasmvncserver_ubuntu_noble_1.5.2_amd64.deb" \
