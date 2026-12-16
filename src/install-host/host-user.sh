@@ -80,6 +80,12 @@ if [ "$ENABLE_FAIL2BAN" = "1" ] && command -v fail2ban-client >/dev/null 2>&1; t
   IGNOREIP="127.0.0.1/8 ::1"
   [ -n "$CLIENT_IP" ] && IGNOREIP="${IGNOREIP} ${CLIENT_IP}"
   [ -n "$ADMIN_CIDR" ] && IGNOREIP="${IGNOREIP} ${ADMIN_CIDR}"
+  # The control plane reaches this host from inside an Incus container on the
+  # bridge. A few failed SSH auths (for example after a host user rename) used
+  # to ban the control plane's own IP for 24h and every host action failed
+  # with ECONNREFUSED.
+  BRIDGE_CIDR="$(incus network get incusbr0 ipv4.address 2>/dev/null || true)"
+  [ -n "$BRIDGE_CIDR" ] && IGNOREIP="${IGNOREIP} ${BRIDGE_CIDR}"
   cat > /etc/fail2ban/jail.d/n8code-sshd.local <<EOF
 [sshd]
 enabled = true
