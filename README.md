@@ -44,24 +44,43 @@ The installer:
 - enrolls the host with the control plane;
 - installs `/usr/local/bin/n8code`.
 
-It does not install Docker on the host and does not delete existing
-containers or Docker workloads.
+It also installs the host Docker workspace runtime (`docker-ce` 27.x + CRIU
+via `scripts/docker-host-setup.sh`) and does not delete existing containers or
+Docker workloads. Pass `--no-docker-runtime` on a control-plane-only host.
+
+## Where things live on a host
+
+| Path | What |
+| --- | --- |
+| `/usr/local/bin/n8code` | Host CLI |
+| `/etc/n8code/host.env` | Host facts and update source |
+| `/opt/n8code/engine` | Engine checkout (`n8code update` clones/refreshes it) |
+| `/var/lib/n8code` | Update tarball and image build log |
+| `/var/lib/docker` | Docker workspace runtime: images, workspace containers, home volumes, CRIU checkpoints |
+| `/var/lib/incus` | Incus instances and the `fast` storage pool loop file |
+| `/etc/systemd/system/n8code-*.service` | Host and workspace units |
+
+Workspace files live in the Docker home volume `n8code-ws-<id>-home`
+(`/var/lib/docker/volumes/.../_data`). Nothing (Node, PHP, …) is installed on the
+host itself; toolchains live in workspace container images.
 
 ## Remove n8code from a host
 
 ```bash
-sudo n8code uninstall            # asks first, keeps incus and fail2ban
+sudo n8code uninstall                # asks first, keeps incus, docker and fail2ban
 sudo n8code uninstall --force --yes   # non-interactive, deletes containers
-sudo n8code uninstall --purge-packages # also apt-removes incus
+sudo n8code uninstall --purge-packages # also apt-removes incus, docker and criu
 ```
 
-`uninstall` deletes the n8code containers, the `n8code`/`n8code-site` images,
-the `n8code-ws`/`n8code-site`/legacy `cloud9-ws` profiles, the storage pool and
-its loop file, the units, `/etc/n8code`, `/var/lib/n8code`,
-`/usr/local/bin/n8code`, the sudoers rule and the key-only host user. It prints
-the plan first and refuses to delete containers without `--force`. `fail2ban`
-and any package that predates n8code are left alone; `incus` is only removed
-with `--purge-packages`.
+`uninstall` deletes the n8code Incus containers, the n8code Docker containers,
+networks and volumes (workspace data included), the `n8code`/`n8code-site`
+images, the `n8code-ws`/`n8code-site`/legacy `cloud9-ws` profiles, the storage
+pool and its loop file, the units, `/etc/n8code`, `/var/lib/n8code`,
+`/opt/n8code/engine`, `/usr/local/bin/n8code`, the sudoers rule and the key-only
+host user. It prints the plan first and refuses to delete containers without
+`--force`. `fail2ban` is left alone; `incus`, `docker` and `criu` are only
+removed with `--purge-packages` (which also deletes `/var/lib/docker`). The
+control plane directory `/opt/n8code/app` is never removed.
 
 The control plane Remove server dialog runs the same command with
 `--detached`: the host-user removal is scheduled 45 seconds later so the SSH
