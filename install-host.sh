@@ -1058,29 +1058,27 @@ if [ "$(getent passwd "$SSH_USER" | cut -d: -f7)" = "/usr/sbin/nologin" ]; then
 fi
 install -d -m 0700 -o "$SSH_USER" -g "$SSH_USER" "${SSH_HOME}/.ssh"
 touch "${SSH_HOME}/.ssh/authorized_keys"
-# authorized_keys can hold hundreds of keys (>100 KB); passing the whole file
-# as one grep argument fails with "Argument list too long". Handle one key at
-# a time instead.
-KEY_TMP="$(mktemp)"
-printf '%s\n' "$SSH_PUBKEY" >"$KEY_TMP"
-while IFS= read -r new_key; do
-  [ -n "$new_key" ] || continue
-  if ! grep -qxF -e "$new_key" "${SSH_HOME}/.ssh/authorized_keys"; then
-    printf '%s\n' "$new_key" >> "${SSH_HOME}/.ssh/authorized_keys"
-  fi
-done <"$KEY_TMP"
-rm -f "$KEY_TMP"
+# authorized_keys on long-lived hosts can hold hundreds of keys (well over
+# 100 KB, sometimes glued into one enormous line); passing a key as a grep
+# argument fails with "Argument list too long". Match through a pattern file.
+SSH_KEY_TMP="$(mktemp)"
+printf '%s\n' "$SSH_PUBKEY" >"$SSH_KEY_TMP"
+if ! grep -qxF -f "$SSH_KEY_TMP" "${SSH_HOME}/.ssh/authorized_keys"; then
+  cat "$SSH_KEY_TMP" >> "${SSH_HOME}/.ssh/authorized_keys"
+fi
 # Only migrate the same app user's key from its previous home. Do not copy keys
 # from every /home/* user into the Incus-admin account: that turns any local
 # account's key into host control.
 if [ -s "/home/${SSH_USER}/.ssh/authorized_keys" ] && [ "${SSH_HOME}" != "/home/${SSH_USER}" ]; then
   while IFS= read -r old_key; do
     [ -n "$old_key" ] || continue
-    if ! grep -qxF "$old_key" "${SSH_HOME}/.ssh/authorized_keys"; then
-      printf '%s\n' "$old_key" >> "${SSH_HOME}/.ssh/authorized_keys"
+    printf '%s\n' "$old_key" >"$SSH_KEY_TMP"
+    if ! grep -qxF -f "$SSH_KEY_TMP" "${SSH_HOME}/.ssh/authorized_keys"; then
+      cat "$SSH_KEY_TMP" >> "${SSH_HOME}/.ssh/authorized_keys"
     fi
   done < "/home/${SSH_USER}/.ssh/authorized_keys"
 fi
+rm -f "$SSH_KEY_TMP"
 chown "$SSH_USER:$SSH_USER" "${SSH_HOME}/.ssh/authorized_keys"
 chmod 0600 "${SSH_HOME}/.ssh/authorized_keys"
 if [ "$SSH_HOME" = "/home/${SSH_USER}" ]; then

@@ -49,6 +49,28 @@ run_uninstall() {
 
   command -v incus >/dev/null 2>&1 || warn "Incus is not installed; only host files are removed."
 
+  # Docker workspace runtime (host dockerd). Only n8code-created objects are
+  # touched; the control plane container (n8code-cp*) and any unrelated
+  # container/network/volume are never removed.
+  local docker_runtime="${N8CODE_DOCKER_RUNTIME:-1}"
+  local docker_containers=() docker_networks=() docker_volumes=()
+  if command -v docker >/dev/null 2>&1; then
+    local docker_candidate
+    while IFS= read -r docker_candidate; do
+      [ -n "$docker_candidate" ] || continue
+      case "$docker_candidate" in n8code-cp*) continue ;; esac
+      case "$docker_candidate" in n8code-*) docker_containers+=("$docker_candidate") ;; esac
+    done < <(docker ps -a --format '{{.Names}}' 2>/dev/null || true)
+    while IFS= read -r docker_candidate; do
+      [ -n "$docker_candidate" ] || continue
+      case "$docker_candidate" in n8code-*) docker_networks+=("$docker_candidate") ;; esac
+    done < <(docker network ls --format '{{.Name}}' 2>/dev/null || true)
+    while IFS= read -r docker_candidate; do
+      [ -n "$docker_candidate" ] || continue
+      case "$docker_candidate" in n8code-*) docker_volumes+=("$docker_candidate") ;; esac
+    done < <(docker volume ls --format '{{.Name}}' 2>/dev/null || true)
+  fi
+
   # Only remove containers n8code created: workspace (ws-*), site (site-*), the
   # per-host edge, and legacy pre-rename containers. Never touch unrelated
   # containers on the host, and never touch the control plane container
@@ -83,16 +105,21 @@ run_uninstall() {
   echo "  profiles         ${profile_name}, ${site_profile}, cloud9-ws"
   echo "  storage pool     ${pool_name} (${pool_path})"
   echo "  units            n8code-incus-fast-loop.service, n8code-incus-forward.service"
-  echo "  files            /etc/n8code, /var/lib/n8code, /usr/local/bin/n8code,"
+  echo "  files            /etc/n8code, /var/lib/n8code, /opt/n8code/engine, /usr/local/bin/n8code,"
   echo "                   /etc/sudoers.d/n8code-update, /etc/sysctl.d/99-n8code-incus.conf,"
   echo "                   /etc/fail2ban/jail.d/n8code-sshd.local"
+  if [ "$docker_runtime" = "1" ] && command -v docker >/dev/null 2>&1; then
+    echo "  docker           containers: ${docker_containers[*]:-none}"
+    echo "                   networks:   ${docker_networks[*]:-none}"
+    echo "                   volumes:    ${docker_volumes[*]:-none} (workspace data!)"
+  fi
   echo "  host user        ${ssh_user} (home removed only when it holds nothing but .ssh)"
   if [ "$purge_packages" = "1" ]; then
-    echo "  packages         incus (purged)"
+    echo "  packages         incus, docker, criu (purged)"
   else
-    echo "  packages         incus is kept (use --purge-packages to remove it)"
+    echo "  packages         incus and docker are kept (use --purge-packages to remove them)"
   fi
-  echo "  kept             fail2ban, docker, /home data of any other user"
+  echo "  kept             fail2ban, /home data of any other user, /opt/n8code/app (control plane)"
   if [ "$ASSUME_YES" != "1" ]; then
     read -r -p "Continue? [y/N] " answer
     case "$answer" in y|Y|yes|YES) ;; *) die "Aborted." ;; esac
@@ -133,6 +160,21 @@ run_uninstall() {
     fi
   fi
 
+  if [ "$docker_runtime" = "1" ] && command -v docker >/dev/null 2>&1; then
+    local docker_object
+    for docker_object in ${docker_containers[@]+"${docker_containers[@]}"}; do
+      log "Deleting Docker container ${docker_object}"
+      docker rm -f "$docker_object" >/dev/null 2>&1 || warn "Could not delete Docker container ${docker_object}"
+    done
+    for docker_object in ${docker_networks[@]+"${docker_networks[@]}"}; do
+      docker network rm "$docker_object" >/dev/null 2>&1 || true
+    done
+    for docker_object in ${docker_volumes[@]+"${docker_volumes[@]}"}; do
+      log "Deleting Docker volume ${docker_object}"
+      docker volume rm "$docker_object" >/dev/null 2>&1 || warn "Could not delete Docker volume ${docker_object}"
+    done
+  fi
+
   for unit in n8code-incus-forward.service n8code-incus-fast-loop.service; do
     systemctl disable --now "$unit" >/dev/null 2>&1 || true
     rm -f "/etc/systemd/system/${unit}"
@@ -149,7 +191,8 @@ run_uninstall() {
 
   rm -f /usr/local/bin/n8code /etc/sudoers.d/n8code-update \
     /etc/sysctl.d/99-n8code-incus.conf /etc/fail2ban/jail.d/n8code-sshd.local
-  rm -rf /etc/n8code /var/lib/n8code
+  # /opt/n8code/app belongs to the control plane and is never removed here.
+  rm -rf /etc/n8code /var/lib/n8code /opt/n8code/engine
   if systemctl is-active --quiet fail2ban 2>/dev/null; then
     systemctl reload fail2ban >/dev/null 2>&1 || true
   fi
@@ -195,9 +238,19 @@ run_uninstall() {
     elif command -v pacman >/dev/null 2>&1; then
       pacman -Rns --noconfirm incus >/dev/null 2>&1 || warn "Could not remove incus"
     fi
+    if command -v docker >/dev/null 2>&1; then
+      log "Purging the docker packages"
+      systemctl disable --now docker docker.socket containerd >/dev/null 2>&1 || true
+      if command -v apt-get >/dev/null 2>&1; then
+        apt-get remove --purge -y docker-ce docker-ce-cli containerd.io \
+          docker-buildx-plugin docker-compose-plugin docker.io criu >/dev/null 2>&1 \
+          || warn "Could not purge docker"
+      fi
+      rm -rf /etc/docker /etc/criu /var/lib/docker /var/lib/containerd
+    fi
   fi
 
   log "n8code host teardown complete"
-  echo "Kept on purpose: fail2ban, docker, and any package that predates n8code."
+  echo "Kept on purpose: fail2ban and any package that predates n8code."
 }
 

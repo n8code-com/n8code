@@ -372,19 +372,19 @@ run_uninstall() {
   local docker_runtime="${N8CODE_DOCKER_RUNTIME:-1}"
   local docker_containers=() docker_networks=() docker_volumes=()
   if command -v docker >/dev/null 2>&1; then
-    local candidate
-    while IFS= read -r candidate; do
-      [ -n "$candidate" ] || continue
-      case "$candidate" in n8code-cp*) continue ;; esac
-      case "$candidate" in n8code-*) docker_containers+=("$candidate") ;; esac
+    local docker_candidate
+    while IFS= read -r docker_candidate; do
+      [ -n "$docker_candidate" ] || continue
+      case "$docker_candidate" in n8code-cp*) continue ;; esac
+      case "$docker_candidate" in n8code-*) docker_containers+=("$docker_candidate") ;; esac
     done < <(docker ps -a --format '{{.Names}}' 2>/dev/null || true)
-    while IFS= read -r candidate; do
-      [ -n "$candidate" ] || continue
-      case "$candidate" in n8code-*) docker_networks+=("$candidate") ;; esac
+    while IFS= read -r docker_candidate; do
+      [ -n "$docker_candidate" ] || continue
+      case "$docker_candidate" in n8code-*) docker_networks+=("$docker_candidate") ;; esac
     done < <(docker network ls --format '{{.Name}}' 2>/dev/null || true)
-    while IFS= read -r candidate; do
-      [ -n "$candidate" ] || continue
-      case "$candidate" in n8code-*) docker_volumes+=("$candidate") ;; esac
+    while IFS= read -r docker_candidate; do
+      [ -n "$docker_candidate" ] || continue
+      case "$docker_candidate" in n8code-*) docker_volumes+=("$docker_candidate") ;; esac
     done < <(docker volume ls --format '{{.Name}}' 2>/dev/null || true)
   fi
 
@@ -478,17 +478,17 @@ run_uninstall() {
   fi
 
   if [ "$docker_runtime" = "1" ] && command -v docker >/dev/null 2>&1; then
-    local object
-    for object in ${docker_containers[@]+"${docker_containers[@]}"}; do
-      log "Deleting Docker container ${object}"
-      docker rm -f "$object" >/dev/null 2>&1 || warn "Could not delete Docker container ${object}"
+    local docker_object
+    for docker_object in ${docker_containers[@]+"${docker_containers[@]}"}; do
+      log "Deleting Docker container ${docker_object}"
+      docker rm -f "$docker_object" >/dev/null 2>&1 || warn "Could not delete Docker container ${docker_object}"
     done
-    for object in ${docker_networks[@]+"${docker_networks[@]}"}; do
-      docker network rm "$object" >/dev/null 2>&1 || true
+    for docker_object in ${docker_networks[@]+"${docker_networks[@]}"}; do
+      docker network rm "$docker_object" >/dev/null 2>&1 || true
     done
-    for object in ${docker_volumes[@]+"${docker_volumes[@]}"}; do
-      log "Deleting Docker volume ${object}"
-      docker volume rm "$object" >/dev/null 2>&1 || warn "Could not delete Docker volume ${object}"
+    for docker_object in ${docker_volumes[@]+"${docker_volumes[@]}"}; do
+      log "Deleting Docker volume ${docker_object}"
+      docker volume rm "$docker_object" >/dev/null 2>&1 || warn "Could not delete Docker volume ${docker_object}"
     done
   fi
 

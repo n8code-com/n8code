@@ -17,8 +17,13 @@ if [ "$(getent passwd "$SSH_USER" | cut -d: -f7)" = "/usr/sbin/nologin" ]; then
 fi
 install -d -m 0700 -o "$SSH_USER" -g "$SSH_USER" "${SSH_HOME}/.ssh"
 touch "${SSH_HOME}/.ssh/authorized_keys"
-if ! grep -qxF "$SSH_PUBKEY" "${SSH_HOME}/.ssh/authorized_keys"; then
-  printf '%s\n' "$SSH_PUBKEY" >> "${SSH_HOME}/.ssh/authorized_keys"
+# authorized_keys on long-lived hosts can hold hundreds of keys (well over
+# 100 KB, sometimes glued into one enormous line); passing a key as a grep
+# argument fails with "Argument list too long". Match through a pattern file.
+SSH_KEY_TMP="$(mktemp)"
+printf '%s\n' "$SSH_PUBKEY" >"$SSH_KEY_TMP"
+if ! grep -qxF -f "$SSH_KEY_TMP" "${SSH_HOME}/.ssh/authorized_keys"; then
+  cat "$SSH_KEY_TMP" >> "${SSH_HOME}/.ssh/authorized_keys"
 fi
 # Only migrate the same app user's key from its previous home. Do not copy keys
 # from every /home/* user into the Incus-admin account: that turns any local
@@ -26,15 +31,30 @@ fi
 if [ -s "/home/${SSH_USER}/.ssh/authorized_keys" ] && [ "${SSH_HOME}" != "/home/${SSH_USER}" ]; then
   while IFS= read -r old_key; do
     [ -n "$old_key" ] || continue
-    if ! grep -qxF "$old_key" "${SSH_HOME}/.ssh/authorized_keys"; then
-      printf '%s\n' "$old_key" >> "${SSH_HOME}/.ssh/authorized_keys"
+    printf '%s\n' "$old_key" >"$SSH_KEY_TMP"
+    if ! grep -qxF -f "$SSH_KEY_TMP" "${SSH_HOME}/.ssh/authorized_keys"; then
+      cat "$SSH_KEY_TMP" >> "${SSH_HOME}/.ssh/authorized_keys"
     fi
   done < "/home/${SSH_USER}/.ssh/authorized_keys"
 fi
+rm -f "$SSH_KEY_TMP"
 chown "$SSH_USER:$SSH_USER" "${SSH_HOME}/.ssh/authorized_keys"
 chmod 0600 "${SSH_HOME}/.ssh/authorized_keys"
 if [ "$SSH_HOME" = "/home/${SSH_USER}" ]; then
   chmod 0755 "$SSH_HOME"
+fi
+
+# ---------------------------------------------------------------------------
+# Docker workspace runtime (docker 27.x + CRIU on the host)
+# ---------------------------------------------------------------------------
+if [ "$DOCKER_RUNTIME" = "1" ]; then
+  DOCKER_SETUP="$(cd "$(dirname "$0")" && pwd)/scripts/docker-host-setup.sh"
+  if [ -f "$DOCKER_SETUP" ]; then
+    log "Installing the Docker workspace runtime (docker 27.x + CRIU)"
+    N8CODE_SSH_USER="$SSH_USER" bash "$DOCKER_SETUP"
+  else
+    warn "scripts/docker-host-setup.sh not found next to install-host.sh; skipping the Docker runtime (workspaces stay on the Incus runtime until the next update from a full engine checkout)."
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -92,6 +112,7 @@ host_env_line N8CODE_POOL "$POOL_NAME"
 host_env_line N8CODE_POOL_PATH "$POOL_PATH"
 host_env_line N8CODE_LOOP_DEVICE "$LOOP_DEVICE"
 host_env_line N8CODE_SSH_USER "$SSH_USER"
+host_env_line N8CODE_DOCKER_RUNTIME "$DOCKER_RUNTIME"
 host_env_line N8CODE_IMAGE_FILE ""
 host_env_line N8CODE_IMAGE_VERSION "${IMAGE_VERSION:-built}"
 host_env_line N8CODE_ENGINE_VERSION "$ENGINE_VERSION"

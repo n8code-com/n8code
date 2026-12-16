@@ -40,6 +40,9 @@ SSH_PUBKEY_FILE="${N8CODE_SSH_PUBKEY_FILE:-}"
 SSH_PUBKEY="${N8CODE_SSH_PUBKEY:-}"
 ADMIN_CIDR="${N8CODE_ADMIN_CIDR:-}"
 ENABLE_FAIL2BAN="${N8CODE_FAIL2BAN:-1}"
+# Workspace hosts run dockerd on the host (Docker runtime). Set
+# N8CODE_DOCKER_RUNTIME=0 or --no-docker-runtime for control-plane-only hosts.
+DOCKER_RUNTIME="${N8CODE_DOCKER_RUNTIME:-1}"
 ENABLE_FORWARD_UNIT="${N8CODE_FORWARD_UNIT:-1}"
 DISABLE_UFW="${N8CODE_DISABLE_UFW:-0}"
 ASSUME_YES="${N8CODE_ASSUME_YES:-0}"
@@ -150,6 +153,7 @@ Options:
   --ssh-pubkey KEY        Public key text (alternative to --ssh-pubkey-file)
   --admin-cidr CIDR       Extra fail2ban ignoreip entry (repeatable with commas)
   --skip-fail2ban         Do not install/configure fail2ban
+  --no-docker-runtime     Do not install the host Docker workspace runtime
   --no-forward-unit       Do not install the Incus bridge FORWARD unit
   --disable-ufw           Stop and disable ufw on the host (off by default)
   --update                Re-apply the profile/units/user to an existing host
@@ -184,6 +188,7 @@ while [ $# -gt 0 ]; do
     --ssh-pubkey) SSH_PUBKEY="$2"; shift 2 ;;
     --admin-cidr) ADMIN_CIDR="$2"; shift 2 ;;
     --skip-fail2ban) ENABLE_FAIL2BAN=0; shift ;;
+    --no-docker-runtime) DOCKER_RUNTIME=0; shift ;;
     --no-forward-unit) ENABLE_FORWARD_UNIT=0; shift ;;
     --disable-ufw) DISABLE_UFW=1; shift ;;
     --update) UPDATE=1; shift ;;
