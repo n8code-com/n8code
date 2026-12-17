@@ -20,6 +20,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git jq less openssh-server procps python3 unzip zip \
       openjdk-17-jdk-headless adb x11-utils x11-xserver-utils xauth dbus-x11 \
+      openssl \
       libpulse0 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-sync1 \
       libxcb-xfixes0 libxshmfence1 libgbm1 libglu1-mesa libnspr4 libnss3 \
       libxcursor1 libxi6 libxtst6 libxrandr2 libxcomposite1 libxdamage1 \

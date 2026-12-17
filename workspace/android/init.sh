@@ -105,8 +105,17 @@ serial="${serial:-emulator-5554}"
 echo "emulator serial: $serial"
 
 # Panel viewer: KasmVNC on :2 whose X session runs scrcpy against the emulator.
-mkdir -p /home/dev/.vnc
+mkdir -p /home/dev/.vnc /etc/ssl/private
 chown dev:dev /home/dev/.vnc
+# KasmVNC serves HTTPS and needs a certificate that dev can read.
+if [ ! -f /etc/ssl/private/ssl-cert-snakeoil.key ]; then
+  openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
+    -keyout /etc/ssl/private/ssl-cert-snakeoil.key \
+    -out /etc/ssl/certs/ssl-cert-snakeoil.pem \
+    -subj "/CN=n8code-android" >/dev/null 2>&1 || true
+fi
+chown dev:dev /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem 2>/dev/null || true
+chmod 0755 /etc/ssl/private 2>/dev/null || true
 runuser -u dev -- bash -c "printf 'n8codevnc\nn8codevnc\n' | kasmvncpasswd -u dev -w" >/dev/null 2>&1 || true
 cat > /home/dev/.vnc/kasmvnc.yaml <<'EOF'
 network:
