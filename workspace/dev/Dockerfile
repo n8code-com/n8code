@@ -23,6 +23,25 @@ RUN apt-get update \
  && mkdir -p /home/dev/workspace /run/sshd \
  && chown -R dev:dev /home/dev
 
+# Node.js from the official nodejs.org release, so `node`/`npm` work in a
+# fresh terminal before any bundle is installed (bundles can still add newer
+# versions through mise).
+ARG NODE_VERSION=22.14.0
+RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" -o /tmp/node.tar.xz \
+ && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
+ && rm -f /tmp/node.tar.xz \
+ && node --version && npm --version
+
+# mise lets bundles install their own toolchain versions (node@26, php, go, …)
+# on top of the baseline. Its shims go first on PATH for every dev shell so an
+# installed bundle version wins over the baseline binary.
+RUN runuser -u dev -- bash -lc 'curl -fsSL https://mise.run | sh' >/dev/null 2>&1 || true
+RUN printf '%s\n' 'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"' \
+      > /etc/profile.d/n8code-mise.sh \
+ && printf '%s\n' 'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"' \
+      >> /home/dev/.profile \
+ && chown dev:dev /home/dev/.profile
+
 # sshd listens on 22 (the relay's ssh tunnel target, same as the Incus
 # workspace sshd) and 12222 (the direct workspace transport port).
 RUN printf '%s\n' \
