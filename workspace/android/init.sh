@@ -104,6 +104,18 @@ done
 serial="${serial:-emulator-5554}"
 echo "emulator serial: $serial"
 
+# scrcpy needs Android's input service, which is only published once the
+# emulator has fully booted. Launching scrcpy against a still-booting
+# emulator kills it permanently ("No service published for: input") and
+# leaves the panel viewer on a bare black X root window.
+boot_completed=""
+for _ in $(seq 1 90); do
+  boot_completed="$(runuser -u dev -- adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+  if [ "$boot_completed" = "1" ]; then break; fi
+  sleep 2
+done
+echo "boot_completed: ${boot_completed:-timeout}"
+
 # Panel viewer: KasmVNC on :2 whose X session runs scrcpy against the emulator.
 mkdir -p /home/dev/.vnc /etc/ssl/private
 chown dev:dev /home/dev/.vnc
@@ -142,9 +154,17 @@ for _ in $(seq 1 30); do
   if (exec 3<>/dev/tcp/127.0.0.1/6082) 2>/dev/null; then break; fi
   sleep 2
 done
-runuser -u dev -- env HOME=/home/dev DISPLAY=:2 XDG_RUNTIME_DIR=/tmp/runtime-dev \
-  scrcpy --serial "$serial" --no-audio --window-title Android \
-  >/tmp/scrcpy-android.log 2>&1 &
+# Supervised: scrcpy must come back after any early-boot or X-ready race
+# instead of leaving the viewer black for the container's lifetime.
+(
+  while true; do
+    runuser -u dev -- env HOME=/home/dev DISPLAY=:2 XDG_RUNTIME_DIR=/tmp/runtime-dev \
+      scrcpy --serial "$serial" --no-audio --window-title Android \
+      >>/tmp/scrcpy-android.log 2>&1 || true
+    echo "scrcpy exited; restarting in 2s" >>/tmp/scrcpy-android.log
+    sleep 2
+  done
+) &
 echo "android viewer on :2 port 6082"
 
 # Keep the container alive for as long as the emulator runs.
