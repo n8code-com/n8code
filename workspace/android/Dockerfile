@@ -20,7 +20,6 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git jq less openssh-server procps python3 unzip zip \
       openjdk-17-jdk-headless adb x11-utils x11-xserver-utils xauth dbus-x11 \
-      openssl \
       libpulse0 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-sync1 \
       libxcb-xfixes0 libxshmfence1 libgbm1 libglu1-mesa libnspr4 libnss3 \
       libxcursor1 libxi6 libxtst6 libxrandr2 libxcomposite1 libxdamage1 \
@@ -62,6 +61,12 @@ RUN sdkmanager \
       "platforms;android-33" "build-tools;35.0.0" \
       "system-images;android-33;default;x86_64" \
       > /tmp/sdkmanager.log 2>&1 || (tail -20 /tmp/sdkmanager.log; exit 1)
+
+# Small late layer on purpose: adding a package to the big RUN above would
+# invalidate the multi-gigabyte SDK layer below it.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends openssl \
+ && rm -rf /var/lib/apt/lists/*
 
 COPY init.sh /usr/local/bin/n8code-android-init
 RUN chmod 0755 /usr/local/bin/n8code-android-init
