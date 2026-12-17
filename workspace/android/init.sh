@@ -98,11 +98,6 @@ echo "emulator serial: $serial"
 mkdir -p /home/dev/.vnc
 chown dev:dev /home/dev/.vnc
 runuser -u dev -- bash -c "printf 'n8codevnc\nn8codevnc\n' | kasmvncpasswd -u dev -w" >/dev/null 2>&1 || true
-cat > /home/dev/.vnc/xstartup-android <<EOF
-#!/bin/bash
-exec scrcpy --serial $serial --no-audio --window-title Android
-EOF
-chmod 0755 /home/dev/.vnc/xstartup-android
 cat > /home/dev/.vnc/kasmvnc.yaml <<'EOF'
 network:
   protocol: http
@@ -118,14 +113,19 @@ desktop:
   pixel_depth: 24
 EOF
 chown -R dev:dev /home/dev/.vnc
+# Same invocation as the workspace Android panel (workspace-android.sh):
+# KasmVNC just provides display :2, scrcpy is started on it separately.
 runuser -u dev -- env HOME=/home/dev kasmvncserver :2 \
-  -geometry 720x1280 -depth 24 -SecurityTypes None \
-  -xstartup /home/dev/.vnc/xstartup-android -interface 0.0.0.0 \
+  -fg -geometry 720x1280 -depth 24 -SecurityTypes None -disableBasicAuth \
+  -select-de XFCE -interface 0.0.0.0 -websocketPort 6082 -noxstartup \
   >/tmp/kasm-android.log 2>&1 &
 for _ in $(seq 1 30); do
   if (exec 3<>/dev/tcp/127.0.0.1/6082) 2>/dev/null; then break; fi
   sleep 2
 done
+runuser -u dev -- env HOME=/home/dev DISPLAY=:2 \
+  scrcpy --serial "$serial" --no-audio --window-title Android \
+  >/tmp/scrcpy-android.log 2>&1 &
 echo "android viewer on :2 port 6082"
 
 # Keep the container alive for as long as the emulator runs.
