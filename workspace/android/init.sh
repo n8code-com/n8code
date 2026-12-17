@@ -79,10 +79,12 @@ else
   accel="off"
 fi
 
-PARAMS="$(runuser -u dev -- emulator -avd "$AVD_NAME" -no-window -no-audio \
-  -gpu swiftshader_indirect -accel "$accel" -no-boot-anim -no-snapshot 2>&1 &
-  echo $!)"
-echo "emulator pid $PARAMS"
+# Keep the emulator's output in a file: inheriting this shell's stdout would
+# keep a command substitution (or the log pipe) open for its whole lifetime.
+runuser -u dev -- emulator -avd "$AVD_NAME" -no-window -no-audio \
+  -gpu swiftshader_indirect -accel "$accel" -no-boot-anim -no-snapshot \
+  >/tmp/emulator.log 2>&1 &
+echo "emulator pid $!"
 for _ in $(seq 1 90); do
   serial="$(runuser -u dev -- adb devices 2>/dev/null | awk '/\tdevice$/{print $1; exit}')"
   [ -n "$serial" ] && break
