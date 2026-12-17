@@ -1,59 +1,127 @@
 #!/bin/bash
 # Shared Android container entrypoint: adb server on every interface (so
-# workspace containers on the shared network can connect) plus one headless
-# emulator. The container is never CRIU-checkpointed: the emulator is a KVM
-# guest, and workspace suspend only drops its adb connection.
+# workspace containers on the shared network can connect), one headless
+# emulator, and a KasmVNC viewer on :2 running scrcpy for the panel.
+# The container is never CRIU-checkpointed: the emulator is a KVM guest, and
+# workspace suspend only drops its adb connection.
 set -euo pipefail
 
 export ANDROID_HOME=/opt/android-sdk
 export ANDROID_SDK_ROOT=/opt/android-sdk
 export ANDROID_USER_HOME=/home/dev/android
 export ANDROID_AVD_HOME=/home/dev/android/avd
-export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:/opt/scrcpy:$PATH"
+
+PROFILE="${N8CODE_ANDROID_PROFILE:-lite}"
+case "$PROFILE" in
+  lite)
+    AVD_NAME="n8code-lite"
+    SYSTEM_IMAGE="system-images;android-33;default;x86_64"
+    RAM_MB=1536
+    DATA_SIZE=4G
+    LCD="720 1280 320"
+    ;;
+  pixel)
+    AVD_NAME="n8code-pixel"
+    SYSTEM_IMAGE="system-images;android-35;google_apis;x86_64"
+    RAM_MB=2048
+    DATA_SIZE=6G
+    LCD="1080 2400 420"
+    ;;
+  *)
+    echo "unknown N8CODE_ANDROID_PROFILE '$PROFILE' (expected lite or pixel)" >&2
+    exit 64
+    ;;
+esac
+echo "android profile: $PROFILE ($AVD_NAME)"
+
+# The pixel system image is not baked (several GB most hosts never need):
+# install it the first time the profile is selected.
+if [ "$PROFILE" = "pixel" ] && \
+   ! runuser -u dev -- sdkmanager --list_installed 2>/dev/null | grep -q "system-images;android-35;google_apis;x86_64"; then
+  echo "downloading the pixel system image (first use of this profile)…"
+  yes | runuser -u dev -- sdkmanager --licenses >/dev/null 2>&1 || true
+  runuser -u dev -- sdkmanager "platforms;android-35" "system-images;android-35;google_apis;x86_64" \
+    > /tmp/pixel-sdk.log 2>&1 || (tail -5 /tmp/pixel-sdk.log; exit 1)
+fi
 
 # AVD state lives on the persistent ext4 volume, not the container layer.
 mkdir -p "$ANDROID_AVD_HOME" /home/dev/android
 chown -R dev:dev /home/dev/android 2>/dev/null || true
+printf '%s' "$PROFILE" > /home/dev/android/profile
+chown dev:dev /home/dev/android/profile
 
-if ! runuser -u dev -- avdmanager list avd 2>/dev/null | grep -q "n8code-lite"; then
-  echo no | runuser -u dev -- avdmanager create avd -n n8code-lite \
-    -k "system-images;android-33;default;x86_64" -d pixel_6 --force || true
+if ! runuser -u dev -- avdmanager list avd 2>/dev/null | grep -q "$AVD_NAME"; then
+  echo no | runuser -u dev -- avdmanager create avd -n "$AVD_NAME" \
+    -k "$SYSTEM_IMAGE" -d pixel_6 --force || true
 fi
-# Lean profile (plans/android-avd.md lite): the default pixel_6 image asks for a
-# 7.4 GB userdata partition, more than a typical server volume has.
-AVD_CONFIG="${ANDROID_AVD_HOME}/n8code-lite.avd/config.ini"
+# The emulator rewrites the data-partition size from the system image, so keep
+# the host volume roomy enough for the default and only tune RAM/CPU/screen.
+AVD_CONFIG="${ANDROID_AVD_HOME}/${AVD_NAME}.avd/config.ini"
 if [ -f "$AVD_CONFIG" ]; then
-  # avdmanager writes `key = value` with spaces: replace each line in place.
-  for pair in \
-    "disk.dataPartition.size=4G" \
-    "sdcard.size=128M" \
-    "hw.ramSize=1536" \
-    "hw.cpu.ncore=2" \
-    "hw.lcd.width=720" \
-    "hw.lcd.height=1280" \
-    "hw.lcd.density=320"; do
+  read -r W H D <<<"$LCD"
+  for pair in "hw.ramSize=$RAM_MB" "hw.cpu.ncore=2" "hw.lcd.width=$W" "hw.lcd.height=$H" "hw.lcd.density=$D"; do
     key="${pair%%=*}"
     sed -i -E "s|^${key}[[:space:]]*=.*|${pair}|" "$AVD_CONFIG"
     grep -q "^${key}=" "$AVD_CONFIG" || echo "$pair" >>"$AVD_CONFIG"
   done
-  chown dev:dev "$AVD_CONFIG"
-  echo "AVD config: $(grep -E '^disk\.dataPartition\.size|^hw\.ramSize' "$AVD_CONFIG" | tr '\n' ' ')"
+  echo "AVD config: $(grep -E '^hw\.ramSize|^hw\.lcd\.width' "$AVD_CONFIG" | tr '\n' ' ')"
 fi
 
-# `-a` binds adb to 0.0.0.0:5037 instead of loopback, which is what lets a
-# workspace container reach the emulator over the shared Docker network.
+# adb on all interfaces: workspace containers reach the emulator over the
+# shared Docker network.
 runuser -u dev -- adb -a nodaemon server &
 
 accel="auto"
 if [ -e /dev/kvm ]; then
-  # The host device is root:kvm 0660; the emulator runs as dev.
   chmod 0666 /dev/kvm 2>/dev/null || true
 else
   accel="off"
 fi
-# -partition-size caps the userdata partition (the system image default asks
-# for more than a typical server volume has).
-exec runuser -u dev -- emulator -avd n8code-lite \
-  -no-window -no-audio -gpu swiftshader_indirect \
-  -accel "$accel" -no-boot-anim -no-snapshot \
-  -partition-size 4096
+
+PARAMS="$(runuser -u dev -- emulator -avd "$AVD_NAME" -no-window -no-audio \
+  -gpu swiftshader_indirect -accel "$accel" -no-boot-anim -no-snapshot 2>&1 &
+  echo $!)"
+echo "emulator pid $PARAMS"
+for _ in $(seq 1 90); do
+  serial="$(runuser -u dev -- adb devices 2>/dev/null | awk '/\tdevice$/{print $1; exit}')"
+  [ -n "$serial" ] && break
+  sleep 2
+done
+serial="${serial:-emulator-5554}"
+echo "emulator serial: $serial"
+
+# Panel viewer: KasmVNC on :2 whose X session runs scrcpy against the emulator.
+runuser -u dev -- bash -c "printf 'n8codevnc\nn8codevnc\n' | kasmvncpasswd -u dev -w" >/dev/null 2>&1 || true
+cat > /home/dev/.vnc/xstartup-android <<EOF
+#!/bin/bash
+exec scrcpy --serial $serial --no-audio --window-title Android
+EOF
+chmod 0755 /home/dev/.vnc/xstartup-android
+cat > /home/dev/.vnc/kasmvnc.yaml <<'EOF'
+network:
+  protocol: http
+  interface: 0.0.0.0
+  websocket_port: 6082
+  ssl:
+    require_ssl: false
+desktop:
+  resolution:
+    width: 720
+    height: 1280
+  allow_resize: true
+  pixel_depth: 24
+EOF
+chown -R dev:dev /home/dev/.vnc
+runuser -u dev -- env HOME=/home/dev kasmvncserver :2 \
+  -geometry 720x1280 -depth 24 -SecurityTypes None \
+  -xstartup /home/dev/.vnc/xstartup-android -interface 0.0.0.0 \
+  >/tmp/kasm-android.log 2>&1 &
+for _ in $(seq 1 30); do
+  (exec 3<>/dev/tcp/127.0.0.1/6082) 2>/dev/null && break
+  sleep 2
+done
+echo "android viewer on :2 port 6082"
+
+# Keep the container alive for as long as the emulator runs.
+wait
