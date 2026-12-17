@@ -14,7 +14,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git jq less openssh-server procps python3 \
-      restic ripgrep sshpass sudo tmux unzip vim \
+      restic ripgrep sshpass sudo tmux unzip vim xz-utils \
  && rm -rf /var/lib/apt/lists/* \
  && (groupadd -g 1001 dev || true) \
  && (useradd -m -u 1001 -g dev -s /bin/bash dev || true) \
