@@ -25,8 +25,7 @@ RUN apt-get update \
       libxcursor1 libxi6 libxtst6 libxrandr2 libxcomposite1 libxdamage1 \
       libasound2t64 libatomic1 \
  && apt-get install -y --no-install-recommends \
-      libavcodec-extra libavformat-extra libavutil-extra libsdl2-2.0-0 \
-      libusb-1.0-0 \
+      ffmpeg libsdl2-2.0-0 libusb-1.0-0 \
  && curl -fsSL -o /tmp/kasmvnc.deb \
       "https://github.com/kasmtech/KasmVNC/releases/download/v1.5.2/kasmvncserver_ubuntu_noble_1.5.2_amd64.deb" \
  && apt-get install -y /tmp/kasmvnc.deb \
