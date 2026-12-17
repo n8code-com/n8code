@@ -86,7 +86,9 @@ runuser -u dev -- emulator -avd "$AVD_NAME" -no-window -no-audio \
   >/tmp/emulator.log 2>&1 &
 echo "emulator pid $!"
 for _ in $(seq 1 90); do
-  serial="$(runuser -u dev -- adb devices 2>/dev/null | awk '/\tdevice$/{print $1; exit}')"
+  # `|| true`: adb exits non-zero while the emulator is still booting, and
+  # pipefail would end the script.
+  serial="$(runuser -u dev -- adb devices 2>/dev/null | awk '/\tdevice$/{print $1; exit}' || true)"
   # `[ -n ... ] && break` would exit the script under set -e while empty.
   if [ -n "$serial" ]; then break; fi
   sleep 2
