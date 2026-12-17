@@ -79,6 +79,14 @@ else
   accel="off"
 fi
 
+# A previous container may have left an emulator running (the AVD data volume
+# survives restarts); its locks make a new emulator refuse to start.
+pkill -f qemu-system 2>/dev/null || true
+rm -f "${ANDROID_AVD_HOME}/${AVD_NAME}.avd/"*.lock 2>/dev/null || true
+
+# SDL (scrcpy) needs a runtime dir.
+install -d -m 0700 -o dev -g dev /tmp/runtime-dev
+
 # Keep the emulator's output in a file: inheriting this shell's stdout would
 # keep a command substitution (or the log pipe) open for its whole lifetime.
 runuser -u dev -- emulator -avd "$AVD_NAME" -no-window -no-audio \
@@ -119,13 +127,13 @@ chown -R dev:dev /home/dev/.vnc
 # KasmVNC just provides display :2, scrcpy is started on it separately.
 runuser -u dev -- env HOME=/home/dev kasmvncserver :2 \
   -fg -geometry 720x1280 -depth 24 -SecurityTypes None -disableBasicAuth \
-  -select-de XFCE -interface 0.0.0.0 -websocketPort 6082 -noxstartup \
+  -select-de manual -interface 0.0.0.0 -websocketPort 6082 -noxstartup \
   >/tmp/kasm-android.log 2>&1 &
 for _ in $(seq 1 30); do
   if (exec 3<>/dev/tcp/127.0.0.1/6082) 2>/dev/null; then break; fi
   sleep 2
 done
-runuser -u dev -- env HOME=/home/dev DISPLAY=:2 \
+runuser -u dev -- env HOME=/home/dev DISPLAY=:2 XDG_RUNTIME_DIR=/tmp/runtime-dev \
   scrcpy --serial "$serial" --no-audio --window-title Android \
   >/tmp/scrcpy-android.log 2>&1 &
 echo "android viewer on :2 port 6082"
