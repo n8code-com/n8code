@@ -95,6 +95,8 @@ serial="${serial:-emulator-5554}"
 echo "emulator serial: $serial"
 
 # Panel viewer: KasmVNC on :2 whose X session runs scrcpy against the emulator.
+mkdir -p /home/dev/.vnc
+chown dev:dev /home/dev/.vnc
 runuser -u dev -- bash -c "printf 'n8codevnc\nn8codevnc\n' | kasmvncpasswd -u dev -w" >/dev/null 2>&1 || true
 cat > /home/dev/.vnc/xstartup-android <<EOF
 #!/bin/bash
