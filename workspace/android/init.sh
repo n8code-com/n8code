@@ -87,7 +87,8 @@ runuser -u dev -- emulator -avd "$AVD_NAME" -no-window -no-audio \
 echo "emulator pid $!"
 for _ in $(seq 1 90); do
   serial="$(runuser -u dev -- adb devices 2>/dev/null | awk '/\tdevice$/{print $1; exit}')"
-  [ -n "$serial" ] && break
+  # `[ -n ... ] && break` would exit the script under set -e while empty.
+  if [ -n "$serial" ]; then break; fi
   sleep 2
 done
 serial="${serial:-emulator-5554}"
@@ -120,7 +121,7 @@ runuser -u dev -- env HOME=/home/dev kasmvncserver :2 \
   -xstartup /home/dev/.vnc/xstartup-android -interface 0.0.0.0 \
   >/tmp/kasm-android.log 2>&1 &
 for _ in $(seq 1 30); do
-  (exec 3<>/dev/tcp/127.0.0.1/6082) 2>/dev/null && break
+  if (exec 3<>/dev/tcp/127.0.0.1/6082) 2>/dev/null; then break; fi
   sleep 2
 done
 echo "android viewer on :2 port 6082"
