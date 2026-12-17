@@ -23,9 +23,10 @@ RUN apt-get update \
  && mkdir -p /home/dev/workspace /run/sshd \
  && chown -R dev:dev /home/dev
 
-# sshd on the same port as the Incus workspace transport, so the Electron
-# terminal and relay keep working unchanged.
+# sshd listens on 22 (the relay's ssh tunnel target, same as the Incus
+# workspace sshd) and 12222 (the direct workspace transport port).
 RUN printf '%s\n' \
+      'Port 22' \
       'Port 12222' \
       'PermitRootLogin no' \
       'PasswordAuthentication no' \
@@ -40,7 +41,7 @@ RUN printf '%s\n' \
 COPY init.sh /usr/local/bin/n8code-dev-init
 RUN chmod 0755 /usr/local/bin/n8code-dev-init
 
-EXPOSE 12222
+EXPOSE 22 12222
 
 # sshd stays PID 1's child for the container lifetime, so terminal work
 # (tmux servers, dev servers) sits in a checkpointable process tree.
