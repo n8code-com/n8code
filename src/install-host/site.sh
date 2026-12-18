@@ -88,14 +88,25 @@ if incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAM
         incus config show "$EDGE_CONTAINER" >/dev/null 2>&1 && break
         sleep 2
       done
-      incus config set "$EDGE_CONTAINER" boot.autostart=true >/dev/null 2>&1         || warn "Could not mark ${EDGE_CONTAINER} for autostart"
+      for _ in $(seq 1 20); do
+        incus config set "$EDGE_CONTAINER" boot.autostart=true >/dev/null 2>&1 && break
+        sleep 1
+      done
+      incus config get "$EDGE_CONTAINER" boot.autostart 2>/dev/null | grep -qx true \
+        || warn "Could not mark ${EDGE_CONTAINER} for autostart"
       incus config set "$EDGE_CONTAINER" user.n8code.role=edge >/dev/null 2>&1 || true
       incus config set "$EDGE_CONTAINER" user.n8code.site_image_fingerprint "$SITE_IMAGE_FINGERPRINT" >/dev/null 2>&1 || true
     fi
 
-    for _ in $(seq 1 30); do
-      incus start "$EDGE_CONTAINER" >/dev/null 2>&1 && break
+    for _ in $(seq 1 60); do
+      if incus start "$EDGE_CONTAINER" >/dev/null 2>&1; then break; fi
       sleep 2
+    done
+    # Wait until the container is reachable before running systemd commands;
+    # right after creation Incus can accept start but not exec for a few seconds.
+    for _ in $(seq 1 60); do
+      if incus exec "$EDGE_CONTAINER" -- true >/dev/null 2>&1; then break; fi
+      sleep 1
     done
     timeout 30 incus exec "$EDGE_CONTAINER" -- systemctl is-system-running --wait >/dev/null 2>&1 || true
     if [ -n "${EDGE_ROUTES_TMP:-}" ] && [ -s "$EDGE_ROUTES_TMP" ]; then
@@ -111,7 +122,12 @@ if incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAM
       >/dev/null 2>&1 || true
 
     if [ "$EDGE_MODE" = "direct" ]; then
-      incus exec "$EDGE_CONTAINER" -- systemctl enable --now n8code-edge.service n8code-edge-caddy.service >/dev/null 2>&1 || warn "Could not enable the edge services"
+      for _ in $(seq 1 30); do
+        incus exec "$EDGE_CONTAINER" -- systemctl enable --now n8code-edge.service n8code-edge-caddy.service >/dev/null 2>&1 && break
+        sleep 2
+      done
+      incus exec "$EDGE_CONTAINER" -- systemctl is-enabled n8code-edge.service >/dev/null 2>&1 \
+        || warn "Could not enable the edge services"
       if incus config device get "$EDGE_CONTAINER" http listen >/dev/null 2>&1; then
         incus config device set "$EDGE_CONTAINER" http listen=tcp:0.0.0.0:80 connect=tcp:127.0.0.1:80
       else
@@ -124,7 +140,12 @@ if incus image alias list --format csv | cut -d, -f1 | grep -qx "$SITE_IMAGE_NAM
       fi
     else
       incus exec "$EDGE_CONTAINER" -- systemctl disable --now n8code-edge-caddy.service >/dev/null 2>&1 || true
-      incus exec "$EDGE_CONTAINER" -- systemctl enable --now n8code-edge.service >/dev/null 2>&1 || warn "Could not enable the edge router"
+      for _ in $(seq 1 30); do
+        incus exec "$EDGE_CONTAINER" -- systemctl enable --now n8code-edge.service >/dev/null 2>&1 && break
+        sleep 2
+      done
+      incus exec "$EDGE_CONTAINER" -- systemctl is-enabled n8code-edge.service >/dev/null 2>&1 \
+        || warn "Could not enable the edge router"
       incus config device remove "$EDGE_CONTAINER" http >/dev/null 2>&1 || true
       incus config device remove "$EDGE_CONTAINER" https >/dev/null 2>&1 || true
     fi

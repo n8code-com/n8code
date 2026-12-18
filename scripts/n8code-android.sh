@@ -413,16 +413,18 @@ cmd_factory_reset() {
 
 cmd_status() {
   local version running=false booted=false serial="null" size="" density="" width=0 height=0
-  local size_raw density_raw
+  local size_raw density_raw devices boot
   version="$(device_version_label)"
   valid_version "$version" || version="$DEFAULT_VERSION"
   if container_running "$VIEWER_CONTAINER"; then
-    if wait_device_online 10; then
+    # Status polls must return immediately while the device is booting; the
+    # panel polls every few seconds and waits for boot_completed on its own.
+    devices="$(docker exec "$VIEWER_CONTAINER" adb devices 2>/dev/null | tr -d '\r' || true)"
+    if printf '%s\n' "$devices" | awk -F'\t' -v target="$ANDROID_TARGET" '$1 == target && $2 == "device" { found = 1 } END { exit !found }'; then
       running=true
       serial="\"${ANDROID_TARGET}\""
-      if wait_device_boot 20; then
-        booted=true
-      fi
+      boot="$(docker exec "$VIEWER_CONTAINER" adb -s "$ANDROID_TARGET" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+      [ "$boot" = "1" ] && booted=true
       size_raw="$(docker exec "$VIEWER_CONTAINER" adb -s "$ANDROID_TARGET" shell wm size 2>/dev/null | tr -d '\r' || true)"
       density_raw="$(docker exec "$VIEWER_CONTAINER" adb -s "$ANDROID_TARGET" shell wm density 2>/dev/null | tr -d '\r' || true)"
       size="$(parse_wm_size "$size_raw")"
