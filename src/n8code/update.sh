@@ -1,46 +1,151 @@
-# The engine is a plain checkout of the public repository. The customer can
-# read every line and run git log on the host; nothing is downloaded as an
-# opaque artifact and the workspace image is built from this tree.
+# The engine is a plain checkout of the public repository staged into
+# /opt/n8code/core/releases/<id> and activated with an atomic `current`
+# symlink. Running workspaces mount /opt/n8code/core read-only and resolve
+# helpers through `current/...`, so switching the symlink updates every
+# workspace immediately with no stop/restart/recreate.
+STAGED_RELEASE_ID=""
+STAGED_RELEASE_DIR=""
+
+progress_event() {
+  local stage="$1" percent="$2" done="${3:-0}" total="${4:-0}" speed="${5:-0}" eta="${6:-0}"
+  if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
+    printf '%s\n' "$(jq -cn \
+      --arg stage "$stage" \
+      --argjson percent "$percent" \
+      --argjson done "$done" \
+      --argjson total "$total" \
+      --argjson speed "$speed" \
+      --argjson eta "$eta" \
+      '{event:"progress",stage:$stage,percent:$percent,bytesDone:$done,bytesTotal:$total,speedBps:$speed,etaSeconds:$eta}')"
+  fi
+}
+
+stage_event() {
+  local stage="$1" message="${2:-}"
+  if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
+    printf '%s\n' "$(jq -cn --arg stage "$stage" --arg message "$message" \
+      '{event:"stage",stage:$stage,message:$message}')"
+  fi
+}
+
+fail_update() {
+  local message="$1"
+  if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
+    printf '%s\n' "$(jq -cn --arg message "$message" '{event:"error",message:$message}')"
+  fi
+  die "$message"
+}
+
+# Migrate a pre-release layout where the engine checkout lived directly at
+# /opt/n8code/core. The stable core directory inode (mounted by running
+# workspaces) must stay intact; only its contents move under releases/.
+ensure_core_layout() {
+  install -d -m 0755 "$CORE_ROOT" "$CORE_ROOT/releases" "$CORE_ROOT/toolchains"
+  if [ ! -L "$CORE_ROOT/current" ] && [ -d "$CORE_ROOT/.git" ]; then
+    log "Migrating legacy core checkout into staged releases layout"
+    local legacy_rel="releases/legacy-$(date -u +%Y%m%d%H%M%S)"
+    install -d -m 0755 "$CORE_ROOT/$legacy_rel"
+    local entry base
+    for entry in "$CORE_ROOT"/* "$CORE_ROOT"/.[!.]* "$CORE_ROOT"/..?*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      base="${entry##*/}"
+      case "$base" in toolchains|releases|current|previous) continue ;; esac
+      mv "$entry" "$CORE_ROOT/$legacy_rel/"
+    done
+    ln -s "$legacy_rel" "$CORE_ROOT/.current.$$"
+    mv -Tf "$CORE_ROOT/.current.$$" "$CORE_ROOT/current"
+  fi
+}
+
+activate_staged_release() {
+  [ -n "${STAGED_RELEASE_ID:-}" ] || die "No staged release to activate"
+  local old_target tmp
+  old_target="$(readlink "$CORE_ROOT/current" 2>/dev/null || true)"
+  tmp="$CORE_ROOT/.current.$$"
+  ln -s "releases/$STAGED_RELEASE_ID" "$tmp"
+  mv -Tf "$tmp" "$CORE_ROOT/current"
+  if [ -n "$old_target" ] && [ "$old_target" != "releases/$STAGED_RELEASE_ID" ]; then
+    tmp="$CORE_ROOT/.previous.$$"
+    ln -s "$old_target" "$tmp"
+    mv -Tf "$tmp" "$CORE_ROOT/previous"
+  fi
+  ENGINE_DIR="$CORE_ROOT/current"
+  log "n8code core release $STAGED_RELEASE_ID is active"
+}
+
+# Fresh installs call fetch_engine then activate before install-host.
+require_staged_release_path() {
+  [ -n "${STAGED_RELEASE_DIR:-}" ] || die "No staged release directory"
+  printf '%s\n' "$STAGED_RELEASE_DIR"
+}
+
 fetch_engine() {
   install -d -m 0755 "$WORK_DIR"
   report runtime "Fetching the public engine" 10
-  if [ -d "$ENGINE_DIR/.git" ]; then
-    log "Updating the public engine checkout"
-    git -C "$ENGINE_DIR" fetch --depth 1 origin main >/dev/null 2>&1 \
-      && git -C "$ENGINE_DIR" reset --hard FETCH_HEAD >/dev/null 2>&1 \
-      || die "Could not update the engine checkout in ${ENGINE_DIR}"
-  else
-    rm -rf "$ENGINE_DIR"
-    install -d -m 0755 "$(dirname "$ENGINE_DIR")"
-    log "Cloning ${REPO_URL}"
-    git clone --depth 1 "$REPO_URL" "$ENGINE_DIR" >/dev/null 2>&1 \
-      || die "Could not clone ${REPO_URL}"
+  ensure_core_layout
+  local releases_dir="$CORE_ROOT/releases"
+  local staging
+  staging="$(mktemp -d "$releases_dir/.staging.XXXXXX")"
+  log "Cloning ${REPO_URL} into a staged release"
+  if ! git clone --depth 1 "$REPO_URL" "$staging" >/dev/null 2>&1; then
+    rm -rf "$staging"
+    die "Could not clone ${REPO_URL}"
   fi
-  chmod 0755 "$ENGINE_DIR/n8code" "$ENGINE_DIR/install-host.sh" 2>/dev/null || true
-  find "$ENGINE_DIR/scripts" -name "*.sh" -exec chmod 0755 {} + 2>/dev/null || true
-  ENGINE_VERSION="$(jq -r '.version // empty' "$ENGINE_DIR/version.json" 2>/dev/null || true)"
-  IMAGE_VERSION_REPO="$(jq -r '.image // empty' "$ENGINE_DIR/version.json" 2>/dev/null || true)"
-  [ -n "$ENGINE_VERSION" ] || ENGINE_VERSION="$(git -C "$ENGINE_DIR" rev-parse --short HEAD 2>/dev/null || true)"
-  log "Engine ${ENGINE_VERSION:0:12} ready at ${ENGINE_DIR}"
+  ENGINE_VERSION="$(jq -r '.version // empty' "$staging/version.json" 2>/dev/null || true)"
+  IMAGE_VERSION_REPO="$(jq -r '.image // empty' "$staging/version.json" 2>/dev/null || true)"
+  [ -n "$ENGINE_VERSION" ] || ENGINE_VERSION="$(git -C "$staging" rev-parse --short HEAD 2>/dev/null || true)"
+  [ -n "$ENGINE_VERSION" ] || ENGINE_VERSION="unknown"
+
+  local required
+  for required in \
+    n8code install-host.sh \
+    scripts/n8code-core-setup.sh scripts/n8code-shared-containers.sh \
+    scripts/n8code-android.sh scripts/n8code-android-binder.sh \
+    scripts/workspace-bundles.sh workspace/dev/Dockerfile; do
+    if [ ! -f "$staging/$required" ]; then
+      rm -rf "$staging"
+      die "Engine release validation failed: missing ${required}"
+    fi
+  done
+  chmod 0755 "$staging/n8code" "$staging/install-host.sh" 2>/dev/null || true
+  find "$staging/scripts" -name '*.sh' -exec chmod 0755 {} + 2>/dev/null || true
+  if ! bash -n "$staging/n8code" >/dev/null 2>&1 \
+    || ! bash -n "$staging/install-host.sh" >/dev/null 2>&1 \
+    || ! bash -n "$staging/scripts/n8code-core-setup.sh" >/dev/null 2>&1 \
+    || ! bash -n "$staging/scripts/n8code-android.sh" >/dev/null 2>&1 \
+    || ! bash -n "$staging/scripts/n8code-android-binder.sh" >/dev/null 2>&1; then
+    rm -rf "$staging"
+    die "Engine release validation failed: shell syntax error"
+  fi
+
+  local stamp safe_version release_id release_dir
+  stamp="$(date -u +%Y%m%d%H%M%S)"
+  safe_version="$(printf '%s' "$ENGINE_VERSION" | tr -c 'A-Za-z0-9._-' '-')"
+  release_id="${stamp}-${safe_version}"
+  release_dir="$releases_dir/$release_id"
+  if [ -e "$release_dir" ]; then
+    release_id="${release_id}-$$"
+    release_dir="$releases_dir/$release_id"
+  fi
+  mv "$staging" "$release_dir"
+  STAGED_RELEASE_ID="$release_id"
+  STAGED_RELEASE_DIR="$release_dir"
+  report build "Core release ${release_id} staged" 35
+  log "Engine ${ENGINE_VERSION:0:12} staged at ${release_dir}"
 }
 
 run_update() {
-  # Update modules: `host` re-applies the host only, `image` also rebuilds the
-  # workspace image (default), `all` also moves every workspace onto it.
-  local scope="image"
+  local rollback=0 scope=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --scope) scope="${2:-image}"; shift 2 ;;
+      --rollback) rollback=1; shift ;;
+      --scope) scope="${2:-}"; shift 2 ;;
       --scope=*) scope="${1#*=}"; shift ;;
       --host-only) scope="host"; shift ;;
       --all) scope="all"; shift ;;
       *) shift ;;
     esac
   done
-  case "$scope" in
-    host|image|all) ;;
-    *) die "Unknown --scope '${scope}' (use host, image or all)" ;;
-  esac
   local host_env
   host_env="$(find_host_env)"
   if [ -f "$host_env" ]; then
@@ -48,92 +153,46 @@ run_update() {
     . "$host_env"
   fi
   local image_name="${N8CODE_IMAGE:-n8code}"
-  local legacy_image_name="${N8CODE_LEGACY_IMAGE:-n8code-workspace}"
   local profile_name="${N8CODE_PROFILE:-n8code-ws}"
   local ssh_user="${N8CODE_SSH_USER:-${SUDO_USER:-n8code}}"
   local control_plane="${N8CODE_CONTROL_PLANE:-$CONTROL_PLANE}"
   control_plane="${control_plane%/}"
-  # Legacy alias from hosts enrolled before the regional split.
   control_plane="${control_plane/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.com}"
-  local update_tmp="/var/lib/n8code/n8code-update.tar.gz"
+  local docker_runtime=0
+  [ "${N8CODE_DOCKER_RUNTIME:-0}" = "1" ] && docker_runtime=1
+  CORE_ROOT="${N8CODE_CORE_ROOT:-/opt/n8code/core}"
+  ENGINE_DIR="$CORE_ROOT/current"
 
   [ "$(id -u)" -eq 0 ] || die "Run as root: sudo n8code update"
   command -v jq >/dev/null 2>&1 || die "jq is required. Re-run the host installer."
-  command -v incus >/dev/null 2>&1 || die "Incus is not installed."
+  command -v git >/dev/null 2>&1 || die "git is required. Re-run the host installer."
 
-  progress_event() {
-    local stage="$1"
-    local percent="$2"
-    local done="${3:-0}"
-    local total="${4:-0}"
-    local speed="${5:-0}"
-    local eta="${6:-0}"
-    if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
-      printf '%s\n' "$(jq -cn \
-        --arg stage "$stage" \
-        --argjson percent "$percent" \
-        --argjson done "$done" \
-        --argjson total "$total" \
-        --argjson speed "$speed" \
-        --argjson eta "$eta" \
-        '{event:"progress",stage:$stage,percent:$percent,bytesDone:$done,bytesTotal:$total,speedBps:$speed,etaSeconds:$eta}')"
+  if [ "$rollback" = "1" ]; then
+    ensure_core_layout
+    local prev_target cur_target tmp
+    prev_target="$(readlink "$CORE_ROOT/previous" 2>/dev/null || true)"
+    cur_target="$(readlink "$CORE_ROOT/current" 2>/dev/null || true)"
+    [ -n "$prev_target" ] || die "No previous core release to roll back to"
+    [ -d "$CORE_ROOT/$prev_target" ] || die "Previous core release directory is missing: $prev_target"
+    tmp="$CORE_ROOT/.current.$$"
+    ln -s "$prev_target" "$tmp"
+    mv -Tf "$tmp" "$CORE_ROOT/current"
+    if [ -n "$cur_target" ]; then
+      tmp="$CORE_ROOT/.previous.$$"
+      ln -s "$cur_target" "$tmp"
+      mv -Tf "$tmp" "$CORE_ROOT/previous"
     fi
-  }
-  image_alias_for_fingerprint() {
-    incus image list --format json 2>/dev/null \
-      | jq -r --arg fp "$1" '.[] | select(.fingerprint == $fp) | .aliases[]?.name' 2>/dev/null \
-      | head -1
-  }
-  stage_event() {
-    local stage="$1"
-    local message="${2:-}"
-    if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
-      printf '%s\n' "$(jq -cn --arg stage "$stage" --arg message "$message" \
-        '{event:"stage",stage:$stage,message:$message}')"
-    fi
-  }
-  fail_update() {
-    local message="$1"
-    if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
-      printf '%s\n' "$(jq -cn --arg message "$message" '{event:"error",message:$message}')"
-    fi
-    die "$message"
-  }
+    log "Rolled back n8code core to ${prev_target}"
+    printf '%s\n' "$(jq -cn --arg version "$prev_target" '{event:"done",version:$version,restartRequired:false}')"
+    return 0
+  fi
 
   stage_event check "Starting the host update"
-
   stage_event runtime "Fetching the public engine"
   fetch_engine
-  local version="$IMAGE_VERSION_REPO"
+  local version="$ENGINE_VERSION"
   local fingerprint=""
-  local host_image_version="${N8CODE_IMAGE_VERSION:-}"
-  local image_alias_present=0
-  incus image alias list --format csv | cut -d, -f1 | grep -qx "$image_name" && image_alias_present=1
-  if [ "$scope" = "host" ]; then
-    stage_event build "Host-only update: keeping workspace image ${host_image_version:-current}"
-    local image_changed=0
-  elif [ "$image_alias_present" = "1" ] && [ -n "$IMAGE_VERSION_REPO" ]     && [ "$host_image_version" = "$IMAGE_VERSION_REPO" ]; then
-    stage_event build "Workspace image ${IMAGE_VERSION_REPO} is already built; skipping"
-    local image_changed=0
-  else
-    stage_event build "Rebuilding the workspace image ${IMAGE_VERSION_REPO:-from source}"
-    local build_log="/var/lib/n8code/image-build.log"
-    mkdir -p /var/lib/n8code
-    : >"$build_log"
-    if ! N8CODE_IMAGE_ALIAS="$image_name" N8CODE_EXPORT_PATH="" \
-      N8CODE_IMAGE_VERSION="$IMAGE_VERSION_REPO" \
-      bash "${ENGINE_DIR}/scripts/build-image.sh" >"$build_log" 2>&1; then
-      tail -n 40 "$build_log" >&2 || true
-      fail_update "Image build failed; see ${build_log}"
-    fi
-    local image_changed=1
-  fi
-  fingerprint="$(incus image alias list --format csv | awk -F, -v n="$image_name" '$1==n{print $2; exit}')"
-  if [ "$scope" != "host" ]; then
-    [ -n "$fingerprint" ] || fail_update "The image build did not publish ${image_name}"
-    stage_event build "Workspace image ${IMAGE_VERSION_REPO:-ready} (${fingerprint:0:12})"
-  fi
-
+  local image_changed=0
 
   local key_file="/home/${ssh_user}/.ssh/authorized_keys"
   if [ ! -s "$key_file" ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
@@ -144,48 +203,39 @@ run_update() {
   fi
   [ -s "$key_file" ] || fail_update "No SSH public key found for ${ssh_user}"
 
+  stage_event build "Validating and preparing core release ${version}"
   stage_event host "Applying the host update"
-  local installer_path="${ENGINE_DIR}/install-host.sh"
-  [ -f "$installer_path" ] || fail_update "The engine has no install-host.sh"
-  bash "$installer_path" --update --yes \
-    --ssh-pubkey-file "$key_file" \
-    --ssh-user "$ssh_user" \
-    --engine-dir "$ENGINE_DIR" \
-    --image-name "$image_name" \
-    --profile "$profile_name" \
-    --image-version "$version" \
-    --image-fingerprint "$fingerprint" \
-    --control-plane "$control_plane" \
-    || fail_update "Host installer failed"
+  local installer_path="${STAGED_RELEASE_DIR}/install-host.sh"
+  [ -f "$installer_path" ] || fail_update "The staged engine has no install-host.sh"
+  local -a installer_args=(
+    --update --yes
+    --ssh-pubkey-file "$key_file"
+    --ssh-user "$ssh_user"
+    --engine-dir "$STAGED_RELEASE_DIR"
+    --image-name "$image_name"
+    --profile "$profile_name"
+    --image-version "$version"
+    --image-fingerprint "$fingerprint"
+    --control-plane "$control_plane"
+    --no-image
+  )
+  bash "$installer_path" "${installer_args[@]}" || fail_update "Host installer failed"
 
-  # Optional third module: move every workspace onto the new image. The rootfs
-  # is replaced, so this only touches workspaces whose data lives in a custom
-  # volume (ws-<id>-data); anything else is skipped with a clear message.
-  if [ "$scope" = "all" ]; then
-    local rebuilt=0 skipped=0
-    for ws in $(incus list --format csv -c n | cut -d, -f1 | grep '^ws-' || true); do
-      if incus config device get "$ws" data path >/dev/null 2>&1; then
-        stage_event workspaces "Rebuilding ${ws} onto ${IMAGE_VERSION_REPO:-the new image}"
-        incus stop "$ws" >/dev/null 2>&1 || true
-        if incus rebuild "$image_name" "$ws" --force >/dev/null 2>&1; then
-          incus start "$ws" >/dev/null 2>&1 || warn "Could not start ${ws}"
-          rebuilt=$((rebuilt + 1))
-        else
-          warn "Could not rebuild ${ws}; starting it on the old rootfs"
-          incus start "$ws" >/dev/null 2>&1 || true
-          skipped=$((skipped + 1))
-        fi
-      else
-        warn "${ws} keeps its rootfs: no data volume (migrate it first)"
-        skipped=$((skipped + 1))
-      fi
-    done
-    stage_event workspaces "Workspaces rebuilt=${rebuilt} skipped=${skipped}"
+  # Atomic activation: existing workspaces already mount /opt/n8code/core
+  # read-only and resolve helper paths through current/...
+  stage_event build "Activating core release ${STAGED_RELEASE_ID}"
+  activate_staged_release
+
+  if [ "$docker_runtime" = "1" ]; then
+    progress_event done 100 0 0 0 0
+    if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
+      printf '%s\n' "$(jq -cn --arg version "$version" \
+        '{event:"done",version:$version,restartRequired:false}')"
+    fi
+    log "n8code update complete (${version})"
+    return 0
   fi
 
-  # Host updates never write into a workspace rootfs. Running workspaces keep
-  # their rootfs unless --scope all rebuilt them above; profile changes reach
-  # them on their next start.
   progress_event done 100 0 0 0 0
   if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
     printf '%s\n' "$(jq -cn --arg version "$version" \
@@ -193,8 +243,4 @@ run_update() {
       '{event:"done",version:$version,restartRequired:$restart}')"
   fi
   log "n8code update complete (${version})"
-  if [ "$image_changed" = "1" ]; then
-    log "Restart running workspaces to use the new image."
-  fi
 }
-

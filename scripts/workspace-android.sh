@@ -432,7 +432,7 @@ cmd_status() {
     "$running" "$booted" "$(json_string_or_null "$serial")" \
     "$(json_string_or_null "$mode")" "$(json_string_or_null "$api")"
   if [ "$panel" = "true" ]; then
-    printf '"panelReady":true,"panelUrl":"http://127.0.0.1:%s/?autoconnect=1&resize=remote&reconnect=1",' \
+    printf '"panelReady":true,"panelUrl":"http://127.0.0.1:%s/?autoconnect=1&resize=scale&reconnect=1",' \
       "$PANEL_WEB_PORT"
   else
     printf '"panelReady":false,"panelUrl":null,'
@@ -697,6 +697,27 @@ cmd_reverse() {
   printf '{"ok":true,"ports":[%s]}\n' "$(printf '"%s",' "${ports[@]}" | sed 's/,$//')"
 }
 
+cmd_display() {
+  local serial
+  serial="$(adb_serial)"
+  if [ -z "$serial" ]; then
+    printf '{"ok":false,"error":"not_running"}\n'
+    exit 3
+  fi
+  if [ "${1:-reset}" = "reset" ]; then
+    "$ADB" -s "$serial" shell wm size reset >/dev/null 2>&1 || true
+    "$ADB" -s "$serial" shell wm density reset >/dev/null 2>&1 || true
+    printf '{"ok":true,"serial":"%s","message":"Display reset to native size"}\n' "$serial"
+    return 0
+  fi
+  local size="$1" density="${2:-}"
+  "$ADB" -s "$serial" shell wm size "$size" >/dev/null 2>&1 || true
+  if [ -n "$density" ]; then
+    "$ADB" -s "$serial" shell wm density "$density" >/dev/null 2>&1 || true
+  fi
+  printf '{"ok":true,"serial":"%s","message":"Display set to %s"}\n' "$serial" "$size"
+}
+
 cmd="${1:-status}"
 shift || true
 case "$cmd" in
@@ -707,6 +728,7 @@ case "$cmd" in
   install) cmd_install "$@" ;;
   launch) cmd_launch "$@" ;;
   reverse) cmd_reverse "$@" ;;
+  display) cmd_display "$@" ;;
   logs) tail -n 80 "$LOG_DIR/emulator.log" 2>/dev/null ;;
   *)
     cat >&2 <<'USAGE'

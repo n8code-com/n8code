@@ -599,59 +599,10 @@ EOF
 }
 grow_pool || warn "Storage pool growth failed; continuing with the current size"
 # ---------------------------------------------------------------------------
-# n8code-ws profile
+# Legacy n8code-ws Incus workspace profile: removed with the legacy Incus
+# workspace image. Docker workspace containers are created directly by the
+# Docker provider; Incus only hosts the site/edge/control-plane containers.
 # ---------------------------------------------------------------------------
-if ! incus profile show "$PROFILE_NAME" >/dev/null 2>&1; then
-  incus profile create "$PROFILE_NAME"
-fi
-# No process/thread ceiling. The old 1024-task cap made fork()/posix_spawn
-# fail with EAGAIN once a desktop, a Next dev server and an agent overlapped.
-# Unset rather than a larger number so the workspace follows the host limit.
-incus profile unset "$PROFILE_NAME" limits.processes 2>/dev/null || true
-# Workspaces created before the profile rename still use cloud9-ws. Clear the
-# legacy ceiling too so re-running the installer fixes them, not only new ones.
-if [ "$PROFILE_NAME" != "cloud9-ws" ] && incus profile show cloud9-ws >/dev/null 2>&1; then
-  incus profile unset cloud9-ws limits.processes 2>/dev/null || true
-fi
-incus profile set "$PROFILE_NAME" security.nesting=true
-# CRIU checkpoint/restore needs CAP_SYS_ADMIN in the host user namespace and
-# no seccomp filter on the CRIU process. This makes workspace root effectively
-# host root; only enable it on single-tenant hosts whose workspaces are trusted
-# with the VPS. See plans/project-agents.md.
-incus profile set "$PROFILE_NAME" security.privileged=true
-incus profile set "$PROFILE_NAME" security.syscalls.deny_default=false
-# Do not set security.syscalls.intercept.* here: any interception rule forces
-# Incus to install a seccomp profile, which blocks CRIU checkpoint/restore.
-
-if incus profile device get "$PROFILE_NAME" root pool >/dev/null 2>&1; then
-  incus profile device set "$PROFILE_NAME" root pool="$POOL_NAME"
-else
-  incus profile device add "$PROFILE_NAME" root disk path=/ pool="$POOL_NAME"
-fi
-if incus profile device get "$PROFILE_NAME" eth0 network >/dev/null 2>&1; then
-  incus profile device set "$PROFILE_NAME" eth0 network=incusbr0
-  incus profile device set "$PROFILE_NAME" eth0 name=eth0 2>/dev/null || true
-else
-  incus profile device add "$PROFILE_NAME" eth0 nic network=incusbr0 name=eth0
-fi
-
-# Android AVDs need /dev/kvm. The device is added only when the host actually
-# exposes it: a profile referencing a missing unix-char node makes every
-# workspace on that host fail to start. Nested virtualization is not available
-# on every VPS (the Contabo host is itself a KVM guest without vmx/svm), so the
-# Android panel falls back to an explicitly-labelled software mode there.
-if [ -c /dev/kvm ]; then
-  if incus profile device get "$PROFILE_NAME" kvm path >/dev/null 2>&1; then
-    incus profile device set "$PROFILE_NAME" kvm source=/dev/kvm 2>/dev/null || true
-    incus profile device set "$PROFILE_NAME" kvm path=/dev/kvm 2>/dev/null || true
-    incus profile device set "$PROFILE_NAME" kvm mode=0666 2>/dev/null || true
-  else
-    incus profile device add "$PROFILE_NAME" kvm unix-char path=/dev/kvm source=/dev/kvm mode=0666
-  fi
-  log "Passing /dev/kvm into the ${PROFILE_NAME} profile"
-else
-  warn "No /dev/kvm on this host. Android AVDs will be limited to slow software emulation."
-fi
 
 # ---------------------------------------------------------------------------
 # Boot persistence: pool loop device before Incus, bridge forwarding after Docker
@@ -727,84 +678,18 @@ else
   systemd-analyze verify n8code-incus-fast-loop.service 2>/dev/null || true
 fi
 # ---------------------------------------------------------------------------
-# Golden image
+# Legacy Incus workspace image: removed
 # ---------------------------------------------------------------------------
+# Docker workspace hosts run user workspaces from n8code core + the dev
+# workspace base image built on demand by the Docker provider. There is no
+# host-side Incus workspace image to build, import or retain anymore.
+#
+# `IMAGE_*` values stay empty for backwards-compatible host.env/probe fields;
+# Incus itself is still used only for the site/edge/control-plane containers.
 CURRENT_FP=""
 IMAGE_PRESENT=0
 ADOPTED_LEGACY_FP=""
-if incus image alias list --format csv | cut -d, -f1 | grep -qx "$IMAGE_NAME"; then
-  CURRENT_FP="$(incus image alias list --format csv | awk -F, -v n="$IMAGE_NAME" '$1==n{print $2; exit}')"
-  IMAGE_PRESENT=1
-  log "Image alias ${IMAGE_NAME} already exists (${CURRENT_FP:0:12})"
-elif incus image alias list --format csv | cut -d, -f1 | grep -Eq -- '-workspace$'; then
-  # Rename compatibility: adopt a pre-rename alias instead of rebuilding.
-  OLD_FINGERPRINT="$(incus image alias list --format csv | awk -F, '$1 ~ /-workspace$/ {print $2; exit}')"
-  [ -n "$OLD_FINGERPRINT" ] || die "A legacy workspace image alias exists but has no fingerprint"
-  log "Creating ${IMAGE_NAME} alias for existing image ${OLD_FINGERPRINT}"
-  incus image alias create "$IMAGE_NAME" "$OLD_FINGERPRINT"
-  CURRENT_FP="$OLD_FINGERPRINT"
-  ADOPTED_LEGACY_FP="$OLD_FINGERPRINT"
-  IMAGE_PRESENT=1
-fi
-
-# ---------------------------------------------------------------------------
-# Golden image: built on this host from official upstream sources
-# ---------------------------------------------------------------------------
-# There is no downloadable image. The build script installs every package from
-# its own upstream repository and the workspace files from this repository, so
-# the customer can read exactly what runs. `n8code update` rebuilds it explicitly
-# before calling this script with --update.
-if [ "$NO_IMAGE" = "1" ]; then
-  log "Skipping the workspace image (--no-image)"
-elif [ "$IMAGE_PRESENT" = "1" ]; then
-  log "Image ${IMAGE_NAME} is already built; skipping the build"
-else
-  [ -x "$ENGINE_DIR/scripts/build-image.sh" ] \
-    || die "Image build script missing at ${ENGINE_DIR}/scripts/build-image.sh"
-  log "Building the workspace image from official sources (this takes a few minutes)"
-  # An empty export path now means "do not export": the image is used locally
-  # from the Incus alias and a 4 GB tarball is never written on the host.
-  N8CODE_IMAGE_ALIAS="$IMAGE_NAME" N8CODE_EXPORT_PATH="" \
-    bash "$ENGINE_DIR/scripts/build-image.sh" >&2
-  incus image alias list --format csv | cut -d, -f1 | grep -qx "$IMAGE_NAME" \
-    || die "The image build did not publish ${IMAGE_NAME}"
-  CURRENT_FP="$(incus image alias list --format csv | awk -F, -v n="$IMAGE_NAME" '$1==n{print $2; exit}')"
-  IMAGE_PRESENT=1
-fi
-
-if [ "$IMAGE_PRESENT" = "1" ]; then
-  incus image list "$IMAGE_NAME" --format csv -c l,f,s
-fi
-
-# The source image carries an expiry date. A golden image must not disappear
-# a few weeks after import.
-if [ "$IMAGE_PRESENT" = "1" ] && incus image show "$IMAGE_NAME" | grep -q '^expires_at: [0-9]'; then
-  log "Extending image expiry"
-  incus image show "$IMAGE_NAME" \
-    | sed 's/^expires_at:.*/expires_at: 2099-01-01T00:00:00Z/' \
-    | incus image edit "$IMAGE_NAME" \
-    || warn "Could not extend expires_at; run: incus image edit ${IMAGE_NAME}"
-fi
-
-# Remove the pre-rename alias after the new one exists. Deleting an alias does
-# not delete the image or any container created from it.
-if [ "$IMAGE_NAME" != "$LEGACY_IMAGE_NAME" ] \
-  && incus image alias list --format csv | cut -d, -f1 | grep -qx "$LEGACY_IMAGE_NAME"; then
-  log "Removing legacy image alias ${LEGACY_IMAGE_NAME}"
-  incus image alias delete "$LEGACY_IMAGE_NAME" \
-    || warn "Could not delete legacy alias ${LEGACY_IMAGE_NAME}"
-fi
-
-# Remove only the image this run adopted from the pre-rename alias once it has
-# no aliases left. Never delete every untagged image on the host: other
-# products and future n8code images may legitimately live there.
-if [ -n "$ADOPTED_LEGACY_FP" ] && [ "$ADOPTED_LEGACY_FP" != "$CURRENT_FP" ]; then
-  if ! incus image alias list --format csv 2>/dev/null \
-    | awk -F, -v fp="$ADOPTED_LEGACY_FP" '$2 == fp { found = 1 } END { exit found ? 0 : 1 }'; then
-    incus image delete "$ADOPTED_LEGACY_FP" >/dev/null 2>&1 \
-      || warn "Could not delete the replaced legacy image ${ADOPTED_LEGACY_FP:0:12}"
-  fi
-fi
+log "Legacy Incus workspace image is not built (Docker workspaces use n8code core)"
 # ---------------------------------------------------------------------------
 # Site runtime image, profile and per-host edge router
 # ---------------------------------------------------------------------------
@@ -1089,13 +974,45 @@ fi
 # Docker workspace runtime (docker 27.x + CRIU on the host)
 # ---------------------------------------------------------------------------
 if [ "$DOCKER_RUNTIME" = "1" ]; then
-  DOCKER_SETUP="$(cd "$(dirname "$0")" && pwd)/scripts/docker-host-setup.sh"
+  DOCKER_SETUP="$ENGINE_DIR/scripts/docker-host-setup.sh"
   if [ -f "$DOCKER_SETUP" ]; then
     log "Installing the Docker workspace runtime (docker 27.x + CRIU)"
     N8CODE_SSH_USER="$SSH_USER" bash "$DOCKER_SETUP"
   else
-    warn "scripts/docker-host-setup.sh not found next to install-host.sh; skipping the Docker runtime (workspaces stay on the Incus runtime until the next update from a full engine checkout)."
+    warn "scripts/docker-host-setup.sh not found in the engine; skipping the Docker runtime (workspaces stay on the Incus runtime until the next update from a full engine checkout)."
   fi
+  BINDER_SETUP="$ENGINE_DIR/scripts/n8code-android-binder.sh"
+  if [ -f "$BINDER_SETUP" ]; then
+    log "Configuring Android binder support for Redroid"
+    if ! bash "$BINDER_SETUP"; then
+      warn "Android binder setup failed; Redroid Android will be unavailable on this host until binderfs is available"
+    fi
+  else
+    warn "scripts/n8code-android-binder.sh not found in the engine; skipping Android binder setup"
+  fi
+fi
+
+# n8code core directory mounted read-only into every workspace container.
+# Updating core refreshes helpers and shared toolchains here; every workspace
+# sees the changes live through the bind mount and stays running.
+CORE_SETUP="$ENGINE_DIR/scripts/n8code-core-setup.sh"
+if [ -f "$CORE_SETUP" ]; then
+  log "Installing the n8code core directory"
+  N8CODE_ENGINE_DIR="$ENGINE_DIR" bash "$CORE_SETUP"
+else
+  warn "scripts/n8code-core-setup.sh not found in the engine; skipping n8code core setup"
+fi
+
+# Shared core containers (display + Android) belong to server create/update,
+# not workspace creation. Build/refresh them here; user n8code-ws-* containers
+# stay running and are never touched.
+SHARED_CONTAINERS_SETUP="$ENGINE_DIR/scripts/n8code-shared-containers.sh"
+if [ -f "$SHARED_CONTAINERS_SETUP" ]; then
+  log "Ensuring shared n8code containers (display, Android)"
+  N8CODE_ENGINE_DIR="$ENGINE_DIR" bash "$SHARED_CONTAINERS_SETUP" || \
+    warn "Shared n8code containers could not be fully prepared; check Docker on this host"
+else
+  warn "scripts/n8code-shared-containers.sh not found in the engine; skipping shared core containers"
 fi
 
 # Root-owned checkpoint restore helper: Docker 27's checkpoint commit to
@@ -1221,11 +1138,9 @@ fi
 # ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
-log "N8code Incus host ready"
+log "N8code host ready"
 incus version
 incus storage list
-incus profile show "$PROFILE_NAME"
-incus image list "$IMAGE_NAME" --format csv -c l,f,s
 if [ "$SITE_IMAGE_AVAILABLE" = "1" ]; then
   incus image list "$SITE_IMAGE_NAME" --format csv -c l,f,s
   incus profile show "$SITE_PROFILE" >/dev/null 2>&1 || true
@@ -1245,9 +1160,7 @@ Next:
   Add this host in the N8code fleet dashboard:
     host=$(hostname -I | awk '{print $1}')
     ssh_user=${SSH_USER}
-    image=${IMAGE_NAME}
-    profile=${PROFILE_NAME}
 
-  Smoke test:
-    ssh -i <key> ${SSH_USER}@<host> 'incus list'
+  Core release:
+    readlink ${CORE_ROOT:-/opt/n8code/core}/current 2>/dev/null || echo "(not staged)"
 EOF

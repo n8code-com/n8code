@@ -48,13 +48,45 @@ fi
 # Docker workspace runtime (docker 27.x + CRIU on the host)
 # ---------------------------------------------------------------------------
 if [ "$DOCKER_RUNTIME" = "1" ]; then
-  DOCKER_SETUP="$(cd "$(dirname "$0")" && pwd)/scripts/docker-host-setup.sh"
+  DOCKER_SETUP="$ENGINE_DIR/scripts/docker-host-setup.sh"
   if [ -f "$DOCKER_SETUP" ]; then
     log "Installing the Docker workspace runtime (docker 27.x + CRIU)"
     N8CODE_SSH_USER="$SSH_USER" bash "$DOCKER_SETUP"
   else
-    warn "scripts/docker-host-setup.sh not found next to install-host.sh; skipping the Docker runtime (workspaces stay on the Incus runtime until the next update from a full engine checkout)."
+    warn "scripts/docker-host-setup.sh not found in the engine; skipping the Docker runtime (workspaces stay on the Incus runtime until the next update from a full engine checkout)."
   fi
+  BINDER_SETUP="$ENGINE_DIR/scripts/n8code-android-binder.sh"
+  if [ -f "$BINDER_SETUP" ]; then
+    log "Configuring Android binder support for Redroid"
+    if ! bash "$BINDER_SETUP"; then
+      warn "Android binder setup failed; Redroid Android will be unavailable on this host until binderfs is available"
+    fi
+  else
+    warn "scripts/n8code-android-binder.sh not found in the engine; skipping Android binder setup"
+  fi
+fi
+
+# n8code core directory mounted read-only into every workspace container.
+# Updating core refreshes helpers and shared toolchains here; every workspace
+# sees the changes live through the bind mount and stays running.
+CORE_SETUP="$ENGINE_DIR/scripts/n8code-core-setup.sh"
+if [ -f "$CORE_SETUP" ]; then
+  log "Installing the n8code core directory"
+  N8CODE_ENGINE_DIR="$ENGINE_DIR" bash "$CORE_SETUP"
+else
+  warn "scripts/n8code-core-setup.sh not found in the engine; skipping n8code core setup"
+fi
+
+# Shared core containers (display + Android) belong to server create/update,
+# not workspace creation. Build/refresh them here; user n8code-ws-* containers
+# stay running and are never touched.
+SHARED_CONTAINERS_SETUP="$ENGINE_DIR/scripts/n8code-shared-containers.sh"
+if [ -f "$SHARED_CONTAINERS_SETUP" ]; then
+  log "Ensuring shared n8code containers (display, Android)"
+  N8CODE_ENGINE_DIR="$ENGINE_DIR" bash "$SHARED_CONTAINERS_SETUP" || \
+    warn "Shared n8code containers could not be fully prepared; check Docker on this host"
+else
+  warn "scripts/n8code-shared-containers.sh not found in the engine; skipping shared core containers"
 fi
 
 # Root-owned checkpoint restore helper: Docker 27's checkpoint commit to
@@ -180,11 +212,9 @@ fi
 # ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
-log "N8code Incus host ready"
+log "N8code host ready"
 incus version
 incus storage list
-incus profile show "$PROFILE_NAME"
-incus image list "$IMAGE_NAME" --format csv -c l,f,s
 if [ "$SITE_IMAGE_AVAILABLE" = "1" ]; then
   incus image list "$SITE_IMAGE_NAME" --format csv -c l,f,s
   incus profile show "$SITE_PROFILE" >/dev/null 2>&1 || true
@@ -204,9 +234,7 @@ Next:
   Add this host in the N8code fleet dashboard:
     host=$(hostname -I | awk '{print $1}')
     ssh_user=${SSH_USER}
-    image=${IMAGE_NAME}
-    profile=${PROFILE_NAME}
 
-  Smoke test:
-    ssh -i <key> ${SSH_USER}@<host> 'incus list'
+  Core release:
+    readlink ${CORE_ROOT:-/opt/n8code/core}/current 2>/dev/null || echo "(not staged)"
 EOF

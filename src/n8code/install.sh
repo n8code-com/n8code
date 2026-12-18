@@ -114,8 +114,8 @@ if [ "$ASSUME_YES" != "1" ] && [ -t 0 ]; then
   cat <<EOF
 
 This will:
-  - install Incus and create the n8code host profile,
-  - build the workspace image from official upstream packages,
+  - install the host runtime (Docker workspace runtime + CRIU, and Incus for shared/site containers),
+  - install n8code core and its shared toolchains on the host,
   - create the key-only n8code SSH user,
   - enroll this server (${HOST_NAME} / ${HOST_IP}) in the fleet.
 
@@ -168,6 +168,7 @@ report claim "Enrolled ${LABEL}" 5
 
 report runtime "Downloading the engine" 10
 fetch_engine
+activate_staged_release
 
 printf '%s\n' "$PUBLIC_KEY" >"$KEY_PATH"
 chmod 0600 "$KEY_PATH"
@@ -175,10 +176,12 @@ chmod 0600 "$KEY_PATH"
 INSTALL_ARGS=(--ssh-pubkey-file "$KEY_PATH" --ssh-user n8code --yes
   --engine-dir "$ENGINE_DIR"
   --control-plane "$CONTROL_PLANE")
+# Legacy Incus workspace images are removed; Docker workspaces use n8code core
+# and the dev base image built on demand. Incus only hosts site/edge containers.
+INSTALL_ARGS+=(--no-image)
 
-report build "Building the workspace image from official sources" 40
-log "Provisioning Incus, the workspace profile, the pool and the workspace image"
-report host "Installing the host runtime" 20
+report host "Installing the host runtime and n8code core" 40
+log "Provisioning the host Docker runtime, n8code core and shared containers"
 if [ -n "$ADMIN_CIDR" ]; then
   INSTALL_ARGS+=(--admin-cidr "$ADMIN_CIDR")
 fi
@@ -186,7 +189,7 @@ bash "$ENGINE_DIR/install-host.sh" "${INSTALL_ARGS[@]}"
 report verify "Verifying the host" 94
 
 INCUS_VERSION="$(incus version 2>/dev/null | head -1 | awk '{print $NF}' || true)"
-IMAGE_FINGERPRINT="$(incus image list n8code --format csv -c f 2>/dev/null | head -1 | cut -d, -f1 || true)"
+IMAGE_FINGERPRINT="$(readlink "$CORE_ROOT/current" 2>/dev/null || true)"
 
 log "Reporting the server to the fleet"
 report verify "Reporting the server" 97
@@ -225,8 +228,7 @@ n8code host is ready.
 
   Server:  ${LABEL} (${HOST_NAME} / ${HOST_IP})
   Incus:   ${INCUS_VERSION:-see incus version}
-  Image:   ${IMAGE_FINGERPRINT:-see incus image list}
-  Profile: n8code-ws
+  Core:    ${IMAGE_FINGERPRINT:-see ${CORE_ROOT}/current}
 
 Open the n8code app or dashboard and the server will appear under Servers.
 Create a workspace from it, then open the desktop or workbench.

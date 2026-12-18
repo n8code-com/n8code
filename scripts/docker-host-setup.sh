@@ -24,6 +24,35 @@ case "${ID:-}" in
     ;;
 esac
 
+HOST_USER="${N8CODE_SSH_USER:-n8code}"
+
+# `n8code update` re-runs install-host.sh, which calls this script. Never
+# restart dockerd (that stops user workspace containers because they use
+# --restart=no) when the host is already on the supported Docker 27.x + CRIU
+# configuration. Only install/configure/restart when something actually needs
+# to change.
+docker_runtime_ready() {
+  command -v docker >/dev/null 2>&1 || return 1
+  docker info >/dev/null 2>&1 || return 1
+  docker --version 2>/dev/null | grep -q 'version 27\.' || return 1
+  command -v criu >/dev/null 2>&1 || return 1
+  systemctl is-active --quiet docker || return 1
+  [ -f /etc/docker/daemon.json ] || return 1
+  grep -Eq '"experimental"[[:space:]]*:[[:space:]]*true' /etc/docker/daemon.json || return 1
+  grep -qx 'unprivileged' /etc/criu/runc.conf 2>/dev/null || return 1
+  if id "$HOST_USER" >/dev/null 2>&1; then
+    id -nG "$HOST_USER" 2>/dev/null | tr ' ' '\n' | grep -qx docker || return 1
+  fi
+  return 0
+}
+
+if docker_runtime_ready; then
+  echo "docker-host-setup: Docker 27.x + CRIU already configured; leaving dockerd and workspace containers running"
+  docker --version
+  criu --version | head -1
+  exit 0
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y ca-certificates curl gnupg >/dev/null
@@ -78,7 +107,6 @@ done
 docker info >/dev/null
 
 # The control-plane SSH user manages dockerd; nobody else gets the socket.
-HOST_USER="${N8CODE_SSH_USER:-n8code}"
 if id "$HOST_USER" >/dev/null 2>&1; then
   usermod -aG docker "$HOST_USER"
 fi

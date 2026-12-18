@@ -34,6 +34,7 @@ while IFS= read -r installed_selection; do
     edge) uninstall_edge "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
     opera) uninstall_opera "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
     android) uninstall_android "$installed_selection" "$version" || failed="$failed $installed_selection" ;;
+    browser-scrcpy) uninstall_browser_scrcpy "$installed_selection" || failed="$failed $installed_selection" ;;
     *) log "no uninstaller for $base; leaving $installed_selection installed"; continue ;;
   esac
   case "$failed" in
@@ -66,7 +67,8 @@ for selection in "$@"; do
     chrome) bundle_chrome || failed="$failed $selection" ;;
     edge) bundle_edge || failed="$failed $selection" ;;
     opera) bundle_opera || failed="$failed $selection" ;;
-    android) bundle_android || failed="$failed $selection" ;;
+    android) bundle_android "$selection" "${version:-15}" || failed="$failed $selection" ;;
+    browser-scrcpy) bundle_browser_scrcpy "$selection" || failed="$failed $selection" ;;
     *) log "unknown bundle: $selection" ;;
   esac
 done

@@ -125,18 +125,39 @@ bundle_opera() {
 }
 
 bundle_android() {
-  if [ -d /opt/android-sdk ] && [ -d /home/dev/.android/avd ]; then
-    mark_installed android
+  local selection="${1:-android}"
+  local version="${2:-15}"
+  if is_installed "$selection" && [ -d /opt/android-sdk ] && [ -d /home/dev/.android/avd ]; then
     return 0
   fi
-  log "installing the Android SDK and AVD (this takes a while)"
+  log "installing Android ${version} (Redroid package)"
   if [ -x /usr/local/bin/n8code-android-bake ]; then
     /usr/local/bin/n8code-android-bake >/dev/null 2>&1 || return 1
   else
     log "the Android bake script is not installed in this image"
     return 1
   fi
-  mark_installed android
+  mark_installed "$selection"
+}
+
+bundle_browser_scrcpy() {
+  local selection="${1:-browser-scrcpy}"
+  if is_installed "$selection"; then
+    return 0
+  fi
+  log "installing browser-scrcpy viewer package"
+  bundle_docker || return 1
+  if ! docker image inspect ghcr.io/edoardopauletto/ws-scrcpy-plus:latest >/dev/null 2>&1; then
+    docker pull ghcr.io/edoardopauletto/ws-scrcpy-plus:latest >/dev/null 2>&1 || return 1
+  fi
+  mark_installed "$selection"
+}
+
+uninstall_browser_scrcpy() {
+  local selection="$1"
+  log "removing browser-scrcpy viewer package"
+  docker rm -f n8code-android-browser-scrcpy >/dev/null 2>&1 || true
+  return 0
 }
 
 uninstall_firefox() {

@@ -104,10 +104,11 @@ run_uninstall() {
   echo "  images           ${image_name}, ${site_image}, ${legacy_image_name}"
   echo "  profiles         ${profile_name}, ${site_profile}, cloud9-ws"
   echo "  storage pool     ${pool_name} (${pool_path})"
-  echo "  units            n8code-incus-fast-loop.service, n8code-incus-forward.service"
-  echo "  files            /etc/n8code, /var/lib/n8code, /opt/n8code/engine, /usr/local/bin/n8code,"
+  echo "  units            n8code-incus-fast-loop.service, n8code-incus-forward.service, n8code-binderfs.service"
+  echo "  files            /etc/n8code, /var/lib/n8code, /opt/n8code/core, /usr/local/bin/n8code,"
   echo "                   /etc/sudoers.d/n8code-update, /etc/sysctl.d/99-n8code-incus.conf,"
-  echo "                   /etc/fail2ban/jail.d/n8code-sshd.local"
+  echo "                   /etc/fail2ban/jail.d/n8code-sshd.local, binder modules-load/modprobe"
+  echo "                   config, n8code-binderfs.service, docker binder drop-in"
   if [ "$docker_runtime" = "1" ] && command -v docker >/dev/null 2>&1; then
     echo "  docker           containers: ${docker_containers[*]:-none}"
     echo "                   networks:   ${docker_networks[*]:-none}"
@@ -175,10 +176,17 @@ run_uninstall() {
     done
   fi
 
-  for unit in n8code-incus-forward.service n8code-incus-fast-loop.service; do
+  for unit in n8code-incus-forward.service n8code-incus-fast-loop.service n8code-binderfs.service; do
     systemctl disable --now "$unit" >/dev/null 2>&1 || true
     rm -f "/etc/systemd/system/${unit}"
   done
+  rm -f /etc/systemd/system/docker.service.d/n8code-binder.conf \
+    /etc/modules-load.d/n8code-binder.conf \
+    /etc/modprobe.d/n8code-binder.conf \
+    /etc/tmpfiles.d/n8code-binderfs.conf
+  rmdir /etc/systemd/system/docker.service.d 2>/dev/null || true
+  umount /dev/binderfs >/dev/null 2>&1 || true
+  rmdir /dev/binderfs 2>/dev/null || true
   systemctl daemon-reload >/dev/null 2>&1 || true
 
   if [ -n "$pool_path" ] && [ -f "$pool_path" ]; then
@@ -192,7 +200,7 @@ run_uninstall() {
   rm -f /usr/local/bin/n8code /etc/sudoers.d/n8code-update \
     /etc/sysctl.d/99-n8code-incus.conf /etc/fail2ban/jail.d/n8code-sshd.local
   # /opt/n8code/app belongs to the control plane and is never removed here.
-  rm -rf /etc/n8code /var/lib/n8code /opt/n8code/engine
+  rm -rf /etc/n8code /var/lib/n8code /opt/n8code/core
   if systemctl is-active --quiet fail2ban 2>/dev/null; then
     systemctl reload fail2ban >/dev/null 2>&1 || true
   fi

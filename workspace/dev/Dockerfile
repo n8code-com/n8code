@@ -13,8 +13,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git jq less openssh-server procps python3 \
-      restic ripgrep sshpass sudo tmux unzip vim xz-utils \
+      ca-certificates curl git jq less libatomic1 openssh-server procps python3 \
+      restic ripgrep sshpass sudo tmux unzip vim xdg-utils xz-utils \
  && rm -rf /var/lib/apt/lists/* \
  && (groupadd -g 1001 dev || true) \
  && (useradd -m -u 1001 -g dev -s /bin/bash dev || true) \
@@ -36,11 +36,30 @@ RUN curl --retry 5 --retry-delay 5 --retry-all-errors -fsSL "https://nodejs.org/
 # on top of the baseline. Its shims go first on PATH for every dev shell so an
 # installed bundle version wins over the baseline binary.
 RUN runuser -u dev -- bash -lc 'curl -fsSL https://mise.run | sh' >/dev/null 2>&1 || true
-RUN printf '%s\n' 'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"' \
+RUN install -d -m 0755 -o dev -g dev /home/dev/.local/bin /home/dev/.config/php/conf.d
+RUN printf '%s\n' 'export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"' \
       > /etc/profile.d/n8code-mise.sh \
- && printf '%s\n' 'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"' \
+ && printf '%s\n' 'export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"' \
       >> /home/dev/.profile \
- && chown dev:dev /home/dev/.profile
+ && chown dev:dev /home/dev/.profile \
+ && printf '%s\n' \
+      'export PATH="/opt/n8code/core/toolchains/bin:$HOME/.local/share/pnpm:/home/dev/.local/bin:$PATH"' \
+      'export MISE_DATA_DIR="/opt/n8code/core/toolchains/mise"' \
+      'export MISE_SHIMS_DIR="$HOME/.local/share/mise/shims"' \
+      'export NPM_CONFIG_PREFIX="$HOME/.local"' \
+      'export PNPM_HOME="$HOME/.local/share/pnpm"' \
+      'export COMPOSER_HOME="$HOME/.config/composer"' \
+      'export COMPOSER_BIN_DIR="$HOME/.local/bin"' \
+      'export PIPX_HOME="$HOME/.local/share/pipx"' \
+      'export PIPX_BIN_DIR="$HOME/.local/bin"' \
+      'export GOBIN="$HOME/.local/bin"' \
+      'export GOPATH="$HOME/go"' \
+      'export CARGO_HOME="$HOME/.cargo"' \
+      'export RUSTUP_HOME="$HOME/.rustup"' \
+      'export DOTNET_CLI_HOME="$HOME/.dotnet"' \
+      'export NUGET_PACKAGES="$HOME/.nuget/packages"' \
+      > /etc/profile.d/n8code-core.sh \
+ && chmod 0644 /etc/profile.d/n8code-core.sh
 
 # sshd listens on 22 (the relay's ssh tunnel target, same as the Incus
 # workspace sshd) and 12222 (the direct workspace transport port).

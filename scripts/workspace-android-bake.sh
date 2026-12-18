@@ -16,11 +16,12 @@ export NEEDRESTART_MODE=l
 export NEEDRESTART_SUSPEND=1
 
 ANDROID_HOME="${ANDROID_HOME:-/opt/android-sdk}"
-# AVD profile presets. "lite" is the default: AOSP system image (no Play
-# services), 1.5 GB guest RAM, 2 GB data partition and a panel-sized screen,
-# so it fits small shared hosts. "pixel" keeps the full Pixel 6 / Android 15
-# google_apis setup. "build-only" installs SDK tooling with no system image
-# or AVD (compile APKs without running a device).
+# AVD profiles. "lite" is the only runnable profile: the fastest AOSP
+# system image (no Play services), 1.5 GB guest RAM, 2 GB data partition
+# and a panel-sized screen, so it fits small shared hosts. Phone-size
+# preview is live `wm size` switching, never a different AVD.
+# "build-only" installs SDK tooling with no system image or AVD (compile
+# APKs without running a device).
 ANDROID_PROFILE="${N8CODE_ANDROID_PROFILE:-lite}"
 case "$ANDROID_PROFILE" in
   lite)
@@ -31,14 +32,6 @@ case "$ANDROID_PROFILE" in
     AVD_RAM_MB=1536; AVD_HEAP_MB=512; AVD_DATA_SIZE=2G; AVD_CORES=2
     AVD_LCD_WIDTH=720; AVD_LCD_HEIGHT=1280; AVD_LCD_DENSITY=320
     ;;
-  pixel)
-    ANDROID_API="${N8CODE_ANDROID_API:-35}"
-    AVD_NAME="${N8CODE_AVD_NAME:-n8code}"
-    SYSTEM_IMAGE="${N8CODE_ANDROID_IMAGE:-system-images;android-${ANDROID_API};google_apis;x86_64}"
-    AVD_DEVICE="${N8CODE_ANDROID_DEVICE:-pixel_6}"
-    AVD_RAM_MB=2048; AVD_HEAP_MB=512; AVD_DATA_SIZE=6G; AVD_CORES=4
-    AVD_LCD_WIDTH=1080; AVD_LCD_HEIGHT=2400; AVD_LCD_DENSITY=420
-    ;;
   build-only)
     ANDROID_API="${N8CODE_ANDROID_API:-35}"
     AVD_NAME="${N8CODE_AVD_NAME:-n8code}"
@@ -48,7 +41,7 @@ case "$ANDROID_PROFILE" in
     AVD_LCD_WIDTH=1080; AVD_LCD_HEIGHT=2400; AVD_LCD_DENSITY=420
     ;;
   *)
-    echo "unknown N8CODE_ANDROID_PROFILE '$ANDROID_PROFILE' (expected lite, pixel or build-only)" >&2
+    echo "unknown N8CODE_ANDROID_PROFILE '$ANDROID_PROFILE' (expected lite or build-only)" >&2
     exit 1
     ;;
 esac

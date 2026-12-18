@@ -24,7 +24,7 @@ bundle_build() {
 
 mise_current() {
   runuser -u dev -- env HOME=/home/dev TOOL="$1" SHELL=/bin/bash bash -lc \
-    'export PATH="/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; /home/dev/.local/bin/mise current "$TOOL" 2>/dev/null' \
+    'if [ -d /opt/n8code/core/toolchains/mise ] && [ -x /opt/n8code/core/toolchains/bin/mise ]; then export MISE_DATA_DIR=/opt/n8code/core/toolchains/mise MISE_SHIMS_DIR=/home/dev/.local/share/mise/shims; MISE_BIN=/opt/n8code/core/toolchains/bin/mise; else MISE_BIN=/home/dev/.local/bin/mise; fi; export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; "$MISE_BIN" current "$TOOL" 2>/dev/null' \
     | head -n1
 }
 
@@ -42,7 +42,7 @@ bundle_mise_tool() {
   ensure_mise || { log "mise is not available for $tool"; return 1; }
   log "installing $tool $wanted"
   if ! runuser -u dev -- env HOME=/home/dev MISE_YES=1 TOOL="$tool" TOOL_VERSION="$wanted" SHELL=/bin/bash bash -lc \
-    'export PATH="/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; /home/dev/.local/bin/mise use -g "$TOOL@$TOOL_VERSION"' \
+    'if [ -d /opt/n8code/core/toolchains/mise ] && [ -x /opt/n8code/core/toolchains/bin/mise ]; then export MISE_DATA_DIR=/opt/n8code/core/toolchains/mise MISE_SHIMS_DIR=/home/dev/.local/share/mise/shims; MISE_BIN=/opt/n8code/core/toolchains/bin/mise; else MISE_BIN=/home/dev/.local/bin/mise; fi; export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; "$MISE_BIN" use -g "$TOOL@$TOOL_VERSION"' \
     >/dev/null 2>&1; then
     log "mise failed to install $tool@$wanted"
     return 1
@@ -59,11 +59,11 @@ bundle_node() {
   local selection="$1" version="$2"
   bundle_mise_tool "$selection" node "$version" || return 1
   if ! runuser -u dev -- env HOME=/home/dev bash -lc \
-    'export PATH="/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; command -v node >/dev/null 2>&1 && command -v pnpm >/dev/null 2>&1 && pnpm --version' \
+    'if [ -d /opt/n8code/core/toolchains/mise ] && [ -x /opt/n8code/core/toolchains/bin/mise ]; then export MISE_DATA_DIR=/opt/n8code/core/toolchains/mise MISE_SHIMS_DIR=/home/dev/.local/share/mise/shims; fi; export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; command -v node >/dev/null 2>&1 && command -v pnpm >/dev/null 2>&1 && pnpm --version' \
     >/dev/null 2>&1; then
     log "installing pnpm for Node $version"
     runuser -u dev -- env HOME=/home/dev bash -lc \
-      'export PATH="/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; npm install -g pnpm' \
+      'if [ -d /opt/n8code/core/toolchains/mise ] && [ -x /opt/n8code/core/toolchains/bin/mise ]; then export MISE_DATA_DIR=/opt/n8code/core/toolchains/mise MISE_SHIMS_DIR=/home/dev/.local/share/mise/shims; fi; export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; npm install -g pnpm' \
       >/dev/null 2>&1 || return 1
   fi
   mark_installed "$selection"
@@ -109,6 +109,14 @@ uninstall_mise_tool() {
   esac
   log "removing $tool${target:+ $target}"
   [ -n "$target" ] || return 0
+  if [ -d /opt/n8code/core/toolchains/mise ] && [ -x /opt/n8code/core/toolchains/bin/mise ]; then
+    # Shared core toolchains are cached on the host for every workspace;
+    # uninstalling a bundle only removes this workspace's mise selection.
+    runuser -u dev -- env HOME=/home/dev TOOL="$tool" SHELL=/bin/bash bash -lc \
+      'export MISE_DATA_DIR=/opt/n8code/core/toolchains/mise MISE_SHIMS_DIR=/home/dev/.local/share/mise/shims; export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; /opt/n8code/core/toolchains/bin/mise use -g --remove "$TOOL" >/dev/null 2>&1 || true' \
+      >/dev/null 2>&1 || true
+    return 0
+  fi
   if [ -x /home/dev/.local/bin/mise ]; then
     runuser -u dev -- env HOME=/home/dev TOOL="$tool" TOOL_VERSION="$target" SHELL=/bin/bash bash -lc \
       'export PATH="/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; mise use -g --remove "$TOOL" >/dev/null 2>&1 || true; mise uninstall -y "$TOOL@$TOOL_VERSION" >/dev/null 2>&1 || true' \

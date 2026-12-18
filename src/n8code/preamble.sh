@@ -29,7 +29,12 @@ INSTALLER_URL="${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}"
 # The public repository is the source of truth: the host clones it and builds
 # the workspace image from its scripts.
 REPO_URL="${N8CODE_REPO_URL:-https://github.com/n8code-com/n8code}"
-ENGINE_DIR="${N8CODE_ENGINE_DIR:-/opt/n8code/engine}"
+# Stable core root mounted read-only into workspaces:
+#   /opt/n8code/core/releases/<id>/  engine checkout per release
+#   /opt/n8code/core/current         atomic relative symlink -> releases/<id>
+#   /opt/n8code/core/toolchains/     persistent shared runtime store
+CORE_ROOT="${N8CODE_CORE_ROOT:-/opt/n8code/core}"
+ENGINE_DIR="${N8CODE_ENGINE_DIR:-$CORE_ROOT/current}"
 ENGINE_VERSION=""
 
 log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
@@ -63,12 +68,12 @@ usage() {
   cat <<'EOF'
 Usage:
   n8code install --enroll TOKEN   Enroll and install this server
-  n8code update [--scope X]       Update the host, the image and/or the workspaces
-                                  X = host | image (default) | all
+  n8code update                   Stage a new core release and switch it atomically
+  n8code update --rollback        Switch back to the previous core release
   n8code uninstall                Remove everything n8code installed on this host
   n8code enable-updates           Allow the key-only host user to run updates
-  n8code reboot                     Reboot this server (scheduled detached)
-  n8code status                   Show the installed image/profile/user
+  n8code reboot                   Reboot this server (scheduled detached)
+  n8code status                   Show the installed core release/host status
 
 Install options:
   --enroll TOKEN          One-time enrollment token from the n8code app.

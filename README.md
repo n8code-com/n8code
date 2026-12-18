@@ -19,7 +19,9 @@ before it runs.
 - Ubuntu 22.04 or 24.04 on x86_64
 - Root access (the installer creates the Incus host configuration)
 - At least 10 GB free on `/var` for the workspace image and pool
-- `/dev/kvm` if you want the Android/KVM workload
+- Android (Redroid) needs the kernel binder driver; the installer loads
+  `binder_linux` and mounts binderfs automatically on Ubuntu/Debian hosts.
+  `/dev/kvm` is no longer required for Android.
 
 ## Install a host
 
@@ -45,8 +47,13 @@ The installer:
 - installs `/usr/local/bin/n8code`.
 
 It also installs the host Docker workspace runtime (`docker-ce` 27.x + CRIU
-via `scripts/docker-host-setup.sh`) and does not delete existing containers or
-Docker workloads. Pass `--no-docker-runtime` on a control-plane-only host.
+via `scripts/docker-host-setup.sh`), loads the Android binder driver and
+mounts binderfs (`scripts/n8code-android-binder.sh`), and creates the shared
+display + Redroid Android containers (`scripts/n8code-shared-containers.sh`:
+`n8code-display`, the `n8code-android-device` Redroid device and the
+`n8code-android` KasmVNC/scrcpy viewer/controller). Updating the host never
+deletes existing containers or Docker workloads. Pass `--no-docker-runtime` on
+a control-plane-only host.
 
 ## Where things live on a host
 
@@ -54,7 +61,7 @@ Docker workloads. Pass `--no-docker-runtime` on a control-plane-only host.
 | --- | --- |
 | `/usr/local/bin/n8code` | Host CLI |
 | `/etc/n8code/host.env` | Host facts and update source |
-| `/opt/n8code/engine` | Engine checkout (`n8code update` clones/refreshes it) |
+| `/opt/n8code/core` | Engine checkout and mounted n8code core (`n8code update` clones/refreshes it; `toolchains/` is gitignored shared runtime data) |
 | `/var/lib/n8code` | Update tarball and image build log |
 | `/var/lib/docker` | Docker workspace runtime: images, workspace containers, home volumes, CRIU checkpoints |
 | `/var/lib/incus` | Incus instances and the `fast` storage pool loop file |
@@ -76,7 +83,7 @@ sudo n8code uninstall --purge-packages # also apt-removes incus, docker and criu
 networks and volumes (workspace data included), the `n8code`/`n8code-site`
 images, the `n8code-ws`/`n8code-site`/legacy `cloud9-ws` profiles, the storage
 pool and its loop file, the units, `/etc/n8code`, `/var/lib/n8code`,
-`/opt/n8code/engine`, `/usr/local/bin/n8code`, the sudoers rule and the key-only
+`/opt/n8code/core`, `/usr/local/bin/n8code`, the sudoers rule and the key-only
 host user. It prints the plan first and refuses to delete containers without
 `--force`. `fail2ban` is left alone; `incus`, `docker` and `criu` are only
 removed with `--purge-packages` (which also deletes `/var/lib/docker`). The
