@@ -45,9 +45,24 @@ fingerprint_dir() {
   ) | sha256sum | cut -c1-16
 }
 
+apt_mirror_url() {
+  local vendor=""
+  if [ -r /sys/class/dmi/id/sys_vendor ]; then
+    vendor="$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || true)"
+  fi
+  case "$vendor" in
+    *Hetzner*|*hetzner*)
+      if curl -fsS --max-time 3 -o /dev/null "http://mirror.hetzner.com/ubuntu/packages/dists/noble/Release" 2>/dev/null; then
+        printf '%s' "http://mirror.hetzner.com/ubuntu/packages"
+      fi
+      ;;
+  esac
+}
+
 ensure_image() {
   local image="$1" subdir="$2"
-  local dir="$ENGINE_DIR/$subdir" fp current
+  local dir="$ENGINE_DIR/$subdir" fp current mirror
+  local build_args=()
   if [ ! -f "$dir/Dockerfile" ]; then
     log "warning: missing ${dir}/Dockerfile; cannot prepare ${image}"
     return 1
@@ -57,8 +72,12 @@ ensure_image() {
   if [ "$current" = "$fp" ]; then
     return 0
   fi
+  mirror="$(apt_mirror_url)"
+  if [ -n "$mirror" ]; then
+    build_args=(--build-arg "APT_MIRROR=$mirror")
+  fi
   log "building ${image} from ${subdir}"
-  if ! docker build --label "n8code.sources=${fp}" -t "$image" "$dir" >/tmp/n8code-shared-image-build.log 2>&1; then
+  if ! docker build "${build_args[@]}" --label "n8code.sources=${fp}" -t "$image" "$dir" >/tmp/n8code-shared-image-build.log 2>&1; then
     tail -n 30 /tmp/n8code-shared-image-build.log >&2 || true
     log "warning: image build failed for ${image}"
     return 1

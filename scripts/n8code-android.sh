@@ -80,8 +80,23 @@ ensure_network() {
   docker network inspect "$NETWORK" >/dev/null 2>&1 || docker network create "$NETWORK" >/dev/null
 }
 
+apt_mirror_url() {
+  local vendor=""
+  if [ -r /sys/class/dmi/id/sys_vendor ]; then
+    vendor="$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || true)"
+  fi
+  case "$vendor" in
+    *Hetzner*|*hetzner*)
+      if curl -fsS --max-time 3 -o /dev/null "http://mirror.hetzner.com/ubuntu/packages/dists/noble/Release" 2>/dev/null; then
+        printf '%s' "http://mirror.hetzner.com/ubuntu/packages"
+      fi
+      ;;
+  esac
+}
+
 ensure_viewer_image() {
-  local dir="${ENGINE_DIR}/workspace/android" fp current
+  local dir="${ENGINE_DIR}/workspace/android" fp current mirror
+  local build_args=()
   if [ ! -f "${dir}/Dockerfile" ]; then
     log "missing ${dir}/Dockerfile; cannot build the Android viewer"
     return 1
@@ -91,8 +106,12 @@ ensure_viewer_image() {
   if [ "$current" = "$fp" ]; then
     return 0
   fi
+  mirror="$(apt_mirror_url)"
+  if [ -n "$mirror" ]; then
+    build_args=(--build-arg "APT_MIRROR=$mirror")
+  fi
   log "building ${VIEWER_IMAGE} from workspace/android"
-  if ! docker build --label "n8code.sources=${fp}" -t "$VIEWER_IMAGE" "$dir" >/tmp/n8code-android-image-build.log 2>&1; then
+  if ! docker build "${build_args[@]}" --label "n8code.sources=${fp}" -t "$VIEWER_IMAGE" "$dir" >/tmp/n8code-android-image-build.log 2>&1; then
     tail -n 30 /tmp/n8code-android-image-build.log >&2 || true
     log "Android viewer image build failed"
     return 1

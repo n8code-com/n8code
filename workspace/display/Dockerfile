@@ -11,7 +11,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8
 
-RUN apt-get update \
+ARG APT_MIRROR=""
+RUN if [ -n "$APT_MIRROR" ]; then \
+      sed -i -E "s#https?://(archive|security)\.ubuntu\.com/ubuntu#${APT_MIRROR}#g" /etc/apt/sources.list.d/ubuntu.sources; \
+    fi \
+ && apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl dbus-x11 openssl procps x11-utils x11-xserver-utils xauth \
       xfce4 xfce4-terminal \
