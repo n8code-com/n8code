@@ -79,4 +79,7 @@ done
   done
 ) &
 
-wait "$KASM_PID"
+# Keep the container alive for the supervised scrcpy loop. `wait` with no PID
+# waits for every background job; kasmvncserver's runuser wrapper exits after
+# launching Xvnc, so waiting on only that PID would immediately end the init.
+wait
