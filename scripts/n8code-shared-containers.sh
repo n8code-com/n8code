@@ -46,7 +46,8 @@ fingerprint_dir() {
 }
 
 ensure_image() {
-  local image="$1" subdir="$2" dir="$ENGINE_DIR/$subdir" fp current
+  local image="$1" subdir="$2"
+  local dir="$ENGINE_DIR/$subdir" fp current
   if [ ! -f "$dir/Dockerfile" ]; then
     log "warning: missing ${dir}/Dockerfile; cannot prepare ${image}"
     return 1
