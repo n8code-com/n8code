@@ -250,6 +250,10 @@ fetch_engine() {
     release_dir="$releases_dir/$release_id"
   fi
   mv "$staging" "$release_dir"
+  # mktemp -d creates the staging directory 0700. Workspace containers and
+  # the host user read release files through /opt/n8code/core/current, so the
+  # active release directory must be traversable by non-root users.
+  chmod 0755 "$release_dir"
   STAGED_RELEASE_ID="$release_id"
   STAGED_RELEASE_DIR="$release_dir"
   report build "Core release ${release_id} staged" 35
