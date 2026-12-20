@@ -158,29 +158,28 @@ sudo n8code status
 | `/etc/n8code/agent.env` | Written inside each workspace at creation |
 | `/usr/local/bin/n8code` | Host CLI (`install`, `update`, `uninstall`, `enable-updates`, `status`) |
 | `/etc/sudoers.d/n8code-update` | Passwordless `n8code update` and `n8code uninstall` for the key-only host user |
-| `/usr/local/bin/n8code-session` | Lean desktop session launcher |
 | `/usr/local/bin/n8code-workspace-profile` | In-place workspace profile applier |
-| `/etc/systemd/system/n8code-*.service` | Workspace and host units |
+| `/etc/systemd/system/n8code-*.service` | Binder and checkpoint helper units |
 | `/var/lib/n8code` | Update working directory and downloaded runtime files |
 
-The workspace image is built from `workspace/` and `infra/`. See
-[`infra/README.md`](infra/README.md).
+The dev workspace image is built on the host from `workspace/dev/Dockerfile`.
+See [`infra/README.md`](infra/README.md).
 
 ## Security model
 
-- The host SSH user is key-only, has no password and is only in
-  `incus-admin`.
+- The host SSH user is key-only, has no password and is only in the
+  `docker` group.
 - `/etc/sudoers.d/n8code-update` allows that user to run only
   `/usr/local/bin/n8code update` and `n8code uninstall --force --yes --detached`
   as root. This is intentional: the customer Update button in the control plane
   runs the former and Remove server runs the latter, and the user is already
-  `incus-admin`. The rule grants no other sudo commands.
+  in the `docker` group. The rule grants no other sudo commands.
 - The host root account is not used by the app.
 - Each workspace gets its own SSH key and agent token.
 - The control plane holds the fleet/host credentials; the desktop never
   receives them.
-- Workspaces are privileged Incus containers so Docker, KVM, Android and
-  CRIU checkpointing work. Treat the host as a single-tenant machine.
+- Workspaces are privileged Docker containers so nested Docker, KVM, Android
+  and CRIU checkpointing work. Treat the host as a single-tenant machine.
 
 See [SECURITY.md](SECURITY.md) for reporting.
 
@@ -188,7 +187,7 @@ See [SECURITY.md](SECURITY.md) for reporting.
 
 ```bash
 sudo ./install-host.sh \
-  --image-file /var/lib/n8code/n8code-workspace.tar.gz \
+  --features sites,display,android \
   --ssh-pubkey-file /root/n8code.pub \
   --admin-cidr 203.0.113.0/24
 ```

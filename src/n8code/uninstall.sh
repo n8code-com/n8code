@@ -104,7 +104,7 @@ run_uninstall() {
   echo "  images           ${image_name}, ${site_image}, ${legacy_image_name}"
   echo "  profiles         ${profile_name}, ${site_profile}, cloud9-ws"
   echo "  storage pool     ${pool_name} (${pool_path})"
-  echo "  units            n8code-incus-fast-loop.service, n8code-incus-forward.service, n8code-binderfs.service"
+  echo "  units            n8code-binderfs.service (plus legacy n8code-incus-* if present)"
   echo "  files            /etc/n8code, /var/lib/n8code, /opt/n8code/core, /usr/local/bin/n8code,"
   echo "                   /etc/sudoers.d/n8code-update, /etc/sysctl.d/99-n8code-incus.conf,"
   echo "                   /etc/fail2ban/jail.d/n8code-sshd.local, binder modules-load/modprobe"
@@ -116,9 +116,9 @@ run_uninstall() {
   fi
   echo "  host user        ${ssh_user} (home removed only when it holds nothing but .ssh)"
   if [ "$purge_packages" = "1" ]; then
-    echo "  packages         incus, docker, criu (purged)"
+    echo "  packages         docker, containerd, criu (purged; legacy incus too if installed)"
   else
-    echo "  packages         incus and docker are kept (use --purge-packages to remove them)"
+    echo "  packages         docker and criu are kept (use --purge-packages to remove them)"
   fi
   echo "  kept             fail2ban, /home data of any other user, /opt/n8code/app (control plane)"
   if [ "$ASSUME_YES" != "1" ]; then

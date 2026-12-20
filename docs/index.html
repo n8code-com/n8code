@@ -6,7 +6,7 @@
     <title>n8code public engine</title>
     <meta
       name="description"
-      content="The public host and workspace engine behind n8code: installer, Incus profile, workspace agent and image scripts."
+      content="The public host and workspace engine behind n8code: Docker workspace installer, n8code core, shared feature containers and Sites runtime."
     />
     <meta name="robots" content="noindex, nofollow, noarchive, nosnippet" />
     <meta name="theme-color" content="#07090c" />
@@ -168,8 +168,8 @@
 
       <p>
         This is the public host and workspace engine for
-        <a href="https://n8code.com">n8code</a>: the installer, the Incus host
-        profile, the workspace agent, the systemd units and the image scripts.
+        <a href="https://n8code.com">n8code</a>: the Docker workspace installer, n8code core, the shared
+        desktop/Android/Sites containers and the workspace helper scripts.
         The hosted control plane and the desktop client are separate.
       </p>
 
@@ -177,8 +177,11 @@
         <h2>Install a host</h2>
         <pre><code>curl -fsSL https://get.n8code.com | sudo bash -s -- --enroll n8_...</code></pre>
         <p style="margin: 14px 0 0; font-size: 14px">
-          Create a one-time enrollment token in the dashboard first. Ubuntu
-          22.04/24.04, x86_64, root access, 10&nbsp;GB free on <code>/var</code>.
+          Create a one-time enrollment token in the dashboard first. Ubuntu, Debian,
+          Fedora/RHEL family or Arch on x86_64, root access, 10&nbsp;GB free on
+          <code>/var</code>. The installer shows a full-screen terminal UI and installs
+          Docker 27.x + CRIU and n8code core; Desktop, Android and Sites are optional
+          flags you pick per server.
         </p>
       </section>
 
