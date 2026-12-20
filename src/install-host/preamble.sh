@@ -91,7 +91,10 @@ normalize_features() {
       *) [ -n "$out" ] && out="${out},${token}" || out="$token" ;;
     esac
   done
-  printf '%s' "$out" | tr ',' '\n' | grep -v '^$' | LC_ALL=C sort -u | paste -sd, -
+  if [ -z "$out" ]; then
+    return 0
+  fi
+  printf '%s' "$out" | tr ',' '\n' | LC_ALL=C sort -u | paste -sd, -
 }
 
 has_feature() {

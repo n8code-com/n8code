@@ -44,7 +44,7 @@ normalize_features() {
   for token in $raw; do
     case "$token" in
       sites|display|android) ;;
-      "") continue ;;
+      none|"") continue ;;
       *) die "Unknown feature '${token}' (expected sites, display or android)" ;;
     esac
     case ",${out}," in
@@ -52,7 +52,10 @@ normalize_features() {
       *) [ -n "$out" ] && out="${out},${token}" || out="$token" ;;
     esac
   done
-  printf '%s' "$out" | tr ',' '\n' | grep -v '^$' | LC_ALL=C sort -u | paste -sd, -
+  if [ -z "$out" ]; then
+    return 0
+  fi
+  printf '%s' "$out" | tr ',' '\n' | LC_ALL=C sort -u | paste -sd, -
 }
 FEATURES="$(normalize_features "$FEATURES")"
 
