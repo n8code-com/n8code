@@ -27,15 +27,35 @@ ui_color() {
   if ui_color_enabled; then printf '\033[%sm' "$1"; fi
 }
 
+# Sanitize one event field. The pipe delimiter is structural; only values are
+# passed through this, then the fields are joined with '|' untouched.
+ui_clean_field() {
+  printf '%s' "${1:-}" | tr '|\r\n' '   '
+}
+
+# Append one event line: ui_emit_event KIND [field ...]
+ui_emit_event() {
+  [ "$UI_ACTIVE" = "1" ] && [ -n "$UI_EVENTS_FILE" ] || return 0
+  local kind="$1" line field
+  shift
+  line="$kind"
+  for field in "$@"; do
+    line="${line}|$(ui_clean_field "$field")"
+  done
+  printf '%s\n' "$line" >>"$UI_EVENTS_FILE" 2>/dev/null || true
+}
+
+# Append a pre-formatted event line (newlines stripped only; callers must
+# sanitize field values themselves).
 ui_emit_line() {
   [ "$UI_ACTIVE" = "1" ] && [ -n "$UI_EVENTS_FILE" ] || return 0
   local line
-  line="$(printf '%s' "$*" | tr '|\r\n' '   ')"
+  line="$(printf '%s' "$*" | tr '\r\n' '  ')"
   printf '%s\n' "$line" >>"$UI_EVENTS_FILE" 2>/dev/null || true
 }
 
 ui_emit_step() {
-  ui_emit_line "STEP|$1|$2|${3:-0}"
+  ui_emit_event STEP "$1" "$2" "${3:-0}"
 }
 
 ui_handle_event() {
@@ -144,7 +164,7 @@ ui_draw() {
   printf '\033[2K  %bfeatures%b %s\n' "$CD" "$C0" "${UI_INFO_FEATURES:-none}"
   printf '\033[2K  %b%s%b\n' "$CD" "──────────────────────────────────────────────────────────────────────────" "$C0"
 
-  local i state label icon percent row_color extra
+  local i state label icon percent row_color extra suffix
   for i in "${!UI_STEP_IDS[@]}"; do
     state="${UI_STEP_STATES[$i]}"
     label="${UI_STEP_LABELS[$i]}"
@@ -155,7 +175,11 @@ ui_draw() {
       active) row_color="$C4" ;;
       *) row_color="$CD" ;;
     esac
-    printf '\033[2K  %b[%s]%b %s\n' "$row_color" "$icon" "$C0" "$label"
+    suffix=""
+    if [ "$i" = "$UI_CURRENT_STEP" ] && [ "$state" = "active" ] && [ "$UI_PROGRESS_TOTAL" -gt 0 ] 2>/dev/null; then
+      suffix=" (${UI_PROGRESS_DONE}/${UI_PROGRESS_TOTAL})"
+    fi
+    printf '\033[2K  %b[%s]%b %bStep %d:%b %s%s\n' "$row_color" "$icon" "$C0" "$CD" "$((i + 1))" "$C0" "$label" "$suffix"
     if [ "$i" = "$UI_CURRENT_STEP" ] && [ "$state" = "active" ]; then
       if [ "$UI_PROGRESS_TOTAL" -gt 0 ] 2>/dev/null; then
         local width=24 filled=0 pct=0
@@ -182,19 +206,23 @@ ui_draw() {
 }
 
 ui_render_loop() {
-  local line total=0
+  local line total=0 i count
+  local -a ui_new_lines
   while true; do
     if [ -s "$UI_EVENTS_FILE" ]; then
-      mapfile -t -O "$UI_LINE_CURSOR" _ui_new_lines < <(tail -n +$((UI_LINE_CURSOR + 1)) "$UI_EVENTS_FILE")
-      # mapfile -O starts numbering at cursor; iterate the new entries only.
-      local i
       total="$(wc -l <"$UI_EVENTS_FILE" 2>/dev/null || echo 0)"
       total="${total// /}"
-      for ((i = UI_LINE_CURSOR; i < total; i += 1)); do
-        line="${_ui_new_lines[$i]:-}"
-        [ -n "$line" ] && ui_handle_event "$line"
-      done
-      UI_LINE_CURSOR="$total"
+      [ -n "$total" ] || total=0
+      if [ "$total" -gt "$UI_LINE_CURSOR" ]; then
+        ui_new_lines=()
+        mapfile -t ui_new_lines < <(tail -n +$((UI_LINE_CURSOR + 1)) "$UI_EVENTS_FILE")
+        count=$((total - UI_LINE_CURSOR))
+        for ((i = 0; i < count; i += 1)); do
+          line="${ui_new_lines[$i]:-}"
+          [ -n "$line" ] && ui_handle_event "$line"
+        done
+        UI_LINE_CURSOR="$total"
+      fi
     fi
     UI_FRAME=$((UI_FRAME + 1))
     ui_draw
@@ -232,9 +260,9 @@ ui_finish() {
   local rc="${1:-0}"
   [ "$UI_ACTIVE" = "1" ] || return 0
   if [ "$rc" -eq 0 ]; then
-    ui_emit_line "DONE|100"
-  else
-    [ -n "$UI_ERROR_TEXT" ] || ui_emit_line "ERROR|Installer failed (exit ${rc}); see ${UI_LOG_PATH}"
+    ui_emit_event DONE 100
+  elif [ -z "$UI_ERROR_TEXT" ] && ! grep -q '^ERROR|' "$UI_EVENTS_FILE" 2>/dev/null; then
+    ui_emit_event ERROR "Installer failed (exit ${rc}); see ${UI_LOG_PATH}"
   fi
   sleep 0.25
   touch "$UI_STOP_FILE" 2>/dev/null || true

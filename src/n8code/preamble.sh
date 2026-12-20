@@ -42,8 +42,8 @@ log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m[n8code]\033[0m %s\n' "$*" >&2; }
 die() {
   printf '\n\033[1;31m[n8code]\033[0m %s\n' "$*" >&2
-  if declare -F ui_emit_line >/dev/null 2>&1; then
-    ui_emit_line "ERROR|$*"
+  if declare -F ui_emit_event >/dev/null 2>&1; then
+    ui_emit_event ERROR "$*"
   fi
   exit 1
 }

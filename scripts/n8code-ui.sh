@@ -12,31 +12,43 @@
 # Without N8CODE_UI_EVENTS (non-interactive runs, `install-host.sh` run by
 # hand) every helper is a no-op and the normal output is printed.
 
+# Sanitize one field of an event line. Newlines and the pipe delimiter would
+# corrupt the line structure, so only per-field values are passed through this;
+# the delimiters joining the fields stay intact.
+n8code_ui_clean() {
+  printf '%s' "${1:-}" | tr '|\r\n' '   '
+}
+
+# Append one event line: n8code_ui_event KIND [field ...]
 n8code_ui_event() {
   [ -n "${N8CODE_UI_EVENTS:-}" ] || return 0
-  local line
-  line="$(printf '%s' "$*" | tr '|\r\n' '   ')"
+  local kind="$1" line field
+  shift
+  line="$kind"
+  for field in "$@"; do
+    line="${line}|$(n8code_ui_clean "$field")"
+  done
   printf '%s\n' "$line" >>"$N8CODE_UI_EVENTS" 2>/dev/null || true
 }
 
 n8code_ui_step() {
-  n8code_ui_event "STEP|$1|$2|${3:-0}"
+  n8code_ui_event STEP "$1" "$2" "${3:-0}"
 }
 
 n8code_ui_progress() {
-  n8code_ui_event "PROGRESS|${1:-0}|${2:-0}|${3:-}"
+  n8code_ui_event PROGRESS "${1:-0}" "${2:-0}" "${3:-}"
 }
 
 n8code_ui_detail() {
-  n8code_ui_event "DETAIL|$*"
+  n8code_ui_event DETAIL "$*"
 }
 
 n8code_ui_error() {
-  n8code_ui_event "ERROR|$*"
+  n8code_ui_event ERROR "$*"
 }
 
 n8code_ui_done() {
-  n8code_ui_event "DONE|${1:-100}"
+  n8code_ui_event DONE "${1:-100}"
 }
 
 # Run a command with its output appended to the installer log (or to the

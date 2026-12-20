@@ -11,10 +11,18 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LC_ALL=C.UTF-8
 
 ARG APT_MIRROR=""
-RUN if [ -n "$APT_MIRROR" ]; then \
+# ubuntu:24.04 has no ca-certificates yet: install the CA bundle from the
+# default Ubuntu sources before switching apt to an HTTPS mirror.
+RUN set -eu; \
+    if [ -n "$APT_MIRROR" ] && [ "${APT_MIRROR#https://}" != "$APT_MIRROR" ]; then \
+      sed -i -E "s#https://(archive|security)\.ubuntu\.com/ubuntu#http://\1.ubuntu.com/ubuntu#g" /etc/apt/sources.list.d/ubuntu.sources; \
+      apt-get update; \
+      apt-get install -y --no-install-recommends ca-certificates; \
+    fi; \
+    if [ -n "$APT_MIRROR" ]; then \
       sed -i -E "s#https?://(archive|security)\.ubuntu\.com/ubuntu#${APT_MIRROR}#g" /etc/apt/sources.list.d/ubuntu.sources; \
-    fi \
- && apt-get update \
+    fi; \
+    apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl adb x11-utils dbus-x11 openssl python3 procps \
       libpulse0 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-sync1 \
