@@ -64,6 +64,38 @@ if [ "$action" != "ensure" ]; then
   exit 2
 fi
 
+# Hosts upgraded from the Incus Sites layout still run a legacy Incus
+# n8code-edge container that owns 172.17.0.1:8090 (blocking the Docker edge)
+# and a control-plane proxy device pointing at its old container IP. Remove
+# the legacy edge and point that proxy at the Docker edge on the host.
+migrate_legacy_incus_edge() {
+  command -v incus >/dev/null 2>&1 || return 0
+  local role
+  role="$(incus config get "$EDGE_CONTAINER" user.n8code.role 2>/dev/null || true)"
+  [ "$role" = "edge" ] || return 0
+  log "removing legacy Incus edge container ${EDGE_CONTAINER}"
+  if ! incus delete --force "$EDGE_CONTAINER" >/dev/null 2>&1; then
+    incus stop --force "$EDGE_CONTAINER" >/dev/null 2>&1 || true
+    incus delete --force "$EDGE_CONTAINER" >/dev/null 2>&1 ||
+      log "warning: could not remove legacy Incus edge ${EDGE_CONTAINER}"
+  fi
+  local instance device="n8code-sites" type connect target="tcp:172.17.0.1:${SITE_EDGE_PORT}"
+  while IFS= read -r instance; do
+    [ -n "$instance" ] || continue
+    type="$(incus config device get "$instance" "$device" type 2>/dev/null || true)"
+    [ "$type" = "proxy" ] || continue
+    connect="$(incus config device get "$instance" "$device" connect 2>/dev/null || true)"
+    case "$connect" in
+      ""|"$target") ;;
+      *":8080"|*":${SITE_EDGE_PORT}")
+        log "retargeting Incus proxy ${instance}/${device} (${connect} -> ${target})"
+        incus config device set "$instance" "$device" connect="$target" >/dev/null 2>&1 ||
+          log "warning: could not retarget Incus proxy ${instance}/${device}"
+        ;;
+    esac
+  done < <(incus list --format csv -c n 2>/dev/null | cut -d, -f1 || true)
+}
+
 site_image_fingerprint() {
   local root="$ENGINE_DIR/workspace"
   (
@@ -162,6 +194,7 @@ if [ -n "$INFO" ]; then
 fi
 
 if [ "$NEED_CREATE" = "1" ]; then
+  migrate_legacy_incus_edge
   # Routes live on the n8code-edge-config volume so they survive recreation.
   if docker inspect "$EDGE_CONTAINER" >/dev/null 2>&1; then
     log "recreating ${EDGE_CONTAINER} (${MODE} mode)"
