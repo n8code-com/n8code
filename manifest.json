@@ -1,11 +1,3 @@
 {
-  "notes": "The workspace image is not published. Every host builds it from scripts/build-image.sh, which installs each package from its own upstream repository; the only files that come from n8code are the text files in this repository. The engine archive and its checksum live in engine.json.",
-  "site": {
-    "version": "2026.12.13-sites",
-    "fingerprint": "dd6b223a04c4cb794c00f21bd3b7e8b720ce1dd6caaa24f5ed040a49fa650ac4",
-    "sha256": "dd6b223a04c4cb794c00f21bd3b7e8b720ce1dd6caaa24f5ed040a49fa650ac4",
-    "url": "https://api.eu.n8code.com/api/fleet/image/n8code-site.tar.gz",
-    "sizeBytes": 224870660,
-    "notes": "Site/edge runtime image 2026.12.13-sites."
-  }
+  "notes": "No prebuilt workspace or site image is published. Every host clones n8code-com/n8code and builds from source with official upstream packages; get.n8code.com mirrors only n8code, install-host.sh and this manifest."
 }

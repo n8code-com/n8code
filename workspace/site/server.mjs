@@ -125,15 +125,92 @@ function loadConfig() {
     if (notFound && (notFound.includes("/") || notFound.includes("\\") || notFound.startsWith("."))) {
       throw new Error("notFound must be a plain file name")
     }
-    config = { kind, siteId, root, index, notFound, spa, headers: sanitizeHeaders(parsed.headers) }
+    config = {
+      kind,
+      siteId,
+      root,
+      index,
+      notFound,
+      spa,
+      headers: sanitizeHeaders(parsed.headers),
+      redirects: sanitizeRedirects(parsed.redirects),
+      previews: sanitizePreviews(parsed.previews),
+    }
   } else {
     const servicePort = Number(parsed.servicePort)
     if (!Number.isInteger(servicePort) || servicePort < 1024 || servicePort > 65535) {
       throw new Error("servicePort must be an integer between 1024 and 65535")
     }
-    config = { kind, siteId, servicePort, headers: sanitizeHeaders(parsed.headers) }
+    config = {
+      kind,
+      siteId,
+      servicePort,
+      headers: sanitizeHeaders(parsed.headers),
+      redirects: sanitizeRedirects(parsed.redirects),
+    }
   }
   log(`loaded ${kind} site ${siteId}`)
+}
+
+function sanitizeRedirects(value) {
+  if (!Array.isArray(value)) return []
+  const output = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue
+    const from = String(entry.from || "").trim()
+    const to = String(entry.to || "").trim()
+    const status = Number(entry.status)
+    if (!from.startsWith("/") || from.startsWith("//")) continue
+    if (!(to.startsWith("/") || /^https?:\/\//i.test(to))) continue
+    if (![301, 302, 303, 307, 308].includes(status)) continue
+    const cleanFrom = from.length > 1 ? from.replace(/\/+$/, "") : from
+    output.push({ from: cleanFrom, to, status })
+  }
+  return output.slice(0, 200)
+}
+
+function sanitizePreviews(value) {
+  if (!value || typeof value !== "object") return undefined
+  const output = {}
+  for (const [rawHost, rawDir] of Object.entries(value)) {
+    const host = String(rawHost).trim().toLowerCase().replace(/\.$/, "")
+    if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(host) || !rawDir) continue
+    const dir = path.resolve(String(rawDir))
+    if (!insideRoot(SITE_ROOT_PREFIX, dir)) continue
+    output[host] = dir
+  }
+  return Object.keys(output).length > 0 ? output : undefined
+}
+
+function matchRedirect(req, redirects) {
+  const pathname = safeUrlPath(req.url || "/")
+  if (pathname === null) return null
+  const rawUrl = String(req.url || "/")
+  const queryIndex = rawUrl.indexOf("?")
+  const query = queryIndex >= 0 ? rawUrl.slice(queryIndex) : ""
+  for (const redirect of redirects) {
+    let target = null
+    if (redirect.from.endsWith("/*")) {
+      const prefix = redirect.from.slice(0, -1)
+      if (pathname.startsWith(prefix)) {
+        const rest = pathname.slice(prefix.length)
+        target = redirect.to.includes("*") ? redirect.to.replaceAll("*", rest) : redirect.to + rest
+      }
+    } else if (pathname === redirect.from) {
+      target = redirect.to
+    }
+    if (target === null) continue
+    if (query && target.startsWith("/") && !target.includes("?")) target += query
+    return { status: redirect.status, location: target }
+  }
+  return null
+}
+
+function hostHeader(req) {
+  return String(req.headers.host || "")
+    .toLowerCase()
+    .replace(/:\d+$/, "")
+    .replace(/\.$/, "")
 }
 
 function sanitizeHeaders(value) {
@@ -256,7 +333,7 @@ function parseRange(header, size) {
   return { start, end }
 }
 
-async function serveFile(req, res, filePath, pathname, status = 200) {
+async function serveFile(req, res, filePath, pathname, root = config.root, status = 200) {
   // Resolve the real path first and serve that exact path, so a symlink cannot
   // be swapped between the containment check and the read.
   let realFile
@@ -265,7 +342,7 @@ async function serveFile(req, res, filePath, pathname, status = 200) {
   } catch {
     return false
   }
-  if (!(await realInsideRoot(config.root, realFile))) {
+  if (!(await realInsideRoot(root, realFile))) {
     sendError(res, 403, "Forbidden", "That path is not part of this site.")
     return true
   }
@@ -317,8 +394,13 @@ async function handleStatic(req, res) {
   }
   const pathname = safeUrlPath(req.url || "/")
   if (pathname === null) return sendError(res, 400, "Bad request", "The requested path is not valid.")
-  let candidate = path.resolve(config.root, `.${pathname}`)
-  if (!insideRoot(config.root, candidate)) {
+  const host = hostHeader(req)
+  const root =
+    (config.previews && Object.prototype.hasOwnProperty.call(config.previews, host)
+      ? config.previews[host]
+      : undefined) || config.root
+  let candidate = path.resolve(root, `.${pathname}`)
+  if (!insideRoot(root, candidate)) {
     return sendError(res, 403, "Forbidden", "That path is not part of this site.")
   }
   const segments = pathname.split("/")
@@ -339,18 +421,18 @@ async function handleStatic(req, res) {
       }
       candidate = path.join(candidate, config.index)
     }
-    if (await serveFile(req, res, candidate, pathname)) return
+    if (await serveFile(req, res, candidate, pathname, root)) return
   } catch {
     // fall through to SPA/404 handling
   }
   const acceptsHtml = String(req.headers.accept || "").includes("text/html")
   if (config.spa && acceptsHtml) {
-    const index = path.join(config.root, config.index)
-    if (await serveFile(req, res, index, pathname, 200)) return
+    const index = path.join(root, config.index)
+    if (await serveFile(req, res, index, pathname, root, 200)) return
   }
   if (config.notFound) {
-    const notFound = path.join(config.root, config.notFound)
-    if (await serveFile(req, res, notFound, pathname, 404)) return
+    const notFound = path.join(root, config.notFound)
+    if (await serveFile(req, res, notFound, pathname, root, 404)) return
   }
   sendError(res, 404, "Page not found", "That page does not exist on this site.")
 }
@@ -431,6 +513,16 @@ const server = http.createServer((req, res) => {
       }),
     )
     return
+  }
+  if (config.redirects && config.redirects.length > 0) {
+    const redirect = matchRedirect(req, config.redirects)
+    if (redirect) {
+      res.statusCode = redirect.status
+      res.setHeader("Location", redirect.location)
+      res.setHeader("Cache-Control", "no-store")
+      res.end()
+      return
+    }
   }
   if (config.kind === "service") return handleService(req, res)
   handleStatic(req, res).catch((error) => {

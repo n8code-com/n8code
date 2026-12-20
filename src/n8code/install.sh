@@ -12,6 +12,7 @@ case "$COMMAND" in
 esac
 
 ASSUME_YES=0
+FEATURES=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --enroll|--token) TOKEN="${2:-}"; shift 2 ;;
@@ -22,6 +23,11 @@ while [ $# -gt 0 ]; do
     --name=*) SERVER_NAME="${1#*=}"; shift ;;
     --admin-cidr) ADMIN_CIDR="${2:-}"; shift 2 ;;
     --admin-cidr=*) ADMIN_CIDR="${1#*=}"; shift ;;
+    --features) FEATURES="${2:-}"; shift 2 ;;
+    --features=*) FEATURES="${1#*=}"; shift ;;
+    --with-sites) FEATURES="${FEATURES:+$FEATURES,}sites"; shift ;;
+    --with-display) FEATURES="${FEATURES:+$FEATURES,}display"; shift ;;
+    --with-android) FEATURES="${FEATURES:+$FEATURES,}android"; shift ;;
     --yes|-y) ASSUME_YES=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown option: $1 (use --help)" ;;
@@ -32,11 +38,30 @@ done
 [ -n "$TOKEN" ] || { usage; exit 2; }
 CONTROL_PLANE="${CONTROL_PLANE%/}"
 
+normalize_features() {
+  local raw="${1:-}" token out=""
+  local IFS=', '
+  for token in $raw; do
+    case "$token" in
+      sites|display|android) ;;
+      "") continue ;;
+      *) die "Unknown feature '${token}' (expected sites, display or android)" ;;
+    esac
+    case ",${out}," in
+      *",${token},"*) ;;
+      *) [ -n "$out" ] && out="${out},${token}" || out="$token" ;;
+    esac
+  done
+  printf '%s' "$out" | tr ',' '\n' | grep -v '^$' | LC_ALL=C sort -u | paste -sd, -
+}
+FEATURES="$(normalize_features "$FEATURES")"
+
 FAILURE_REPORTED=0
-on_error() {
+UI_FINISHED=0
+on_exit() {
   local code=$?
   rm -f "${KEY_PATH:-}" "${ENROLL_JSON:-}" "${COMPLETE_JSON:-}" 2>/dev/null || true
-  if [ "$code" -ne 0 ] && [ -n "${TOKEN:-}" ] && [ "$FAILURE_REPORTED" = "0" ]; then
+  if [ "$code" -ne 0 ] && [ "$FAILURE_REPORTED" = "0" ] && [ -n "${TOKEN:-}" ]; then
     FAILURE_REPORTED=1
     local message="Installer failed with exit ${code}"
     local body
@@ -49,9 +74,12 @@ on_error() {
         --data "$body" >/dev/null 2>&1 || true
     fi
   fi
-  exit "$code"
+  if [ "$UI_FINISHED" = "0" ] && declare -F ui_finish >/dev/null 2>&1; then
+    UI_FINISHED=1
+    ui_finish "$code"
+  fi
 }
-trap on_error ERR
+trap on_exit EXIT
 
 . /etc/os-release
 case "${ID:-}" in
@@ -66,23 +94,27 @@ esac
 
 case "$(uname -m)" in
   x86_64|amd64) ;;
-  *) die "The workspace image is amd64; this host is $(uname -m). Use an x86_64 server." ;;
+  *) die "n8code supports x86_64 workspace hosts; this host is $(uname -m)." ;;
 esac
 
-log "Installing n8code on ${PRETTY_NAME:-Ubuntu} ($(uname -r))"
-
+# The installer needs curl, jq and git before it can claim the token. Install
+# them quietly when the TUI is about to take over the terminal.
 if ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   case "${ID:-}" in
     ubuntu|debian|linuxmint|pop)
-      apt-get update
-      apt-get install -y --no-install-recommends ca-certificates curl git jq coreutils ;;
+      apt-get update >/dev/null 2>&1 || true
+      apt-get install -y --no-install-recommends ca-certificates curl git jq coreutils >/dev/null 2>&1
+      ;;
     fedora|rhel|centos|almalinux|rocky|ol)
-      dnf install -y ca-certificates curl git jq coreutils ;;
+      dnf install -y ca-certificates curl git jq coreutils >/dev/null 2>&1
+      ;;
     arch|manjaro)
-      pacman -Sy --noconfirm ca-certificates curl git jq coreutils ;;
+      pacman -Sy --noconfirm ca-certificates curl git jq coreutils >/dev/null 2>&1
+      ;;
     *)
-      apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git jq coreutils ;;
+      apt-get update >/dev/null 2>&1 && apt-get install -y --no-install-recommends ca-certificates curl git jq coreutils >/dev/null 2>&1
+      ;;
   esac
 fi
 
@@ -107,22 +139,34 @@ ARCH="$(uname -m)"
 [ -n "$HOST_IP" ] || die "Could not determine the server's IP address. Pass --control-plane only after fixing networking."
 
 if [ "${DISK_FREE_GB:-0}" -lt 10 ] 2>/dev/null; then
-  warn "Only ${DISK_FREE_GB} GB free on /var. The workspace pool needs room for the image and project data."
+  warn "Only ${DISK_FREE_GB} GB free on /var. Workspace data and container images need room."
 fi
 
 if [ "$ASSUME_YES" != "1" ] && [ -t 0 ]; then
   cat <<EOF
 
 This will:
-  - install the host runtime (Docker workspace runtime + CRIU, and Incus for shared/site containers),
-  - install n8code core and its shared toolchains on the host,
-  - create the key-only n8code SSH user,
+  - install the Docker workspace runtime (docker 27.x + CRIU) and n8code core,
+  - create the key-only n8code SSH user and SSH protection,
+  - enable shared features: ${FEATURES:-none},
   - enroll this server (${HOST_NAME} / ${HOST_IP}) in the fleet.
 
 EOF
   read -r -p "Continue? [y/N] " answer
   case "$answer" in y|Y|yes|YES) ;; *) die "Aborted." ;; esac
 fi
+
+# Full-screen terminal installer when attached to a TTY.
+UI_INFO_LABEL="${SERVER_NAME:-$HOST_NAME}"
+UI_INFO_HOST="$HOST_IP"
+UI_INFO_OS="${PRETTY_NAME:-Linux}"
+UI_INFO_CPU="$CPU_COUNT"
+UI_INFO_MEM="$MEMORY_MB"
+UI_INFO_FEATURES="${FEATURES:-none · core only}"
+ui_init
+
+ui_emit_step claim "Enrolling server"
+report claim "Enrolled ${LABEL:-$HOST_NAME}" 5
 
 ENROLL_PAYLOAD="$(jq -n \
   --arg token "$TOKEN" \
@@ -165,40 +209,43 @@ LABEL="$(claim label)"
 # from the public engine repository as text files.
 log "Enrolled as ${LABEL} (${NODE_ID})"
 report claim "Enrolled ${LABEL}" 5
+ui_emit_step claim "Enrolled as ${LABEL}" 8
 
+ui_emit_step runtime "Fetching n8code engine"
 report runtime "Downloading the engine" 10
 fetch_engine
 activate_staged_release
+ui_emit_step runtime "n8code ${ENGINE_VERSION} staged" 25
 
 printf '%s\n' "$PUBLIC_KEY" >"$KEY_PATH"
 chmod 0600 "$KEY_PATH"
 
 INSTALL_ARGS=(--ssh-pubkey-file "$KEY_PATH" --ssh-user n8code --yes
   --engine-dir "$ENGINE_DIR"
-  --control-plane "$CONTROL_PLANE")
-# Legacy Incus workspace images are removed; Docker workspaces use n8code core
-# and the dev base image built on demand. Incus only hosts site/edge containers.
-INSTALL_ARGS+=(--no-image)
-
-report host "Installing the host runtime and n8code core" 40
-log "Provisioning the host Docker runtime, n8code core and shared containers"
+  --control-plane "$CONTROL_PLANE"
+  --features "$FEATURES")
 if [ -n "$ADMIN_CIDR" ]; then
   INSTALL_ARGS+=(--admin-cidr "$ADMIN_CIDR")
 fi
-bash "$ENGINE_DIR/install-host.sh" "${INSTALL_ARGS[@]}"
-report verify "Verifying the host" 94
 
-INCUS_VERSION="$(incus version 2>/dev/null | head -1 | awk '{print $NF}' || true)"
+report host "Installing the Docker runtime, n8code core and shared features" 40
+ui_emit_step install "Installing host runtime, core & features" 30
+log "Provisioning the host Docker runtime, n8code core and shared features (${FEATURES:-none})"
+bash "$ENGINE_DIR/install-host.sh" "${INSTALL_ARGS[@]}"
+
+report verify "Verifying the host" 94
+ui_emit_step verify "Verifying the host"
+DOCKER_VERSION="$(docker --version 2>/dev/null | sed -n 's/^Docker version \([^,]*\).*/\1/p' || true)"
 IMAGE_FINGERPRINT="$(readlink "$CORE_ROOT/current" 2>/dev/null || true)"
 
 log "Reporting the server to the fleet"
-report verify "Reporting the server" 97
 COMPLETE_PAYLOAD="$(jq -n \
   --arg token "$TOKEN" \
   --arg host "$HOST_IP" \
-  --arg incusVersion "$INCUS_VERSION" \
+  --arg dockerVersion "$DOCKER_VERSION" \
   --arg imageFingerprint "$IMAGE_FINGERPRINT" \
-  '{token:$token,host:$host,incusVersion:$incusVersion,imageFingerprint:$imageFingerprint}')"
+  --arg features "$FEATURES" \
+  '{token:$token,host:$host,dockerVersion:$dockerVersion,imageFingerprint:$imageFingerprint,features:$features}')"
 COMPLETE_HTTP="$(curl -sS --max-time 60 -o "$COMPLETE_JSON" -w '%{http_code}' \
   -X POST "${CONTROL_PLANE}/api/fleet/enroll/complete" \
   -H 'content-type: application/json' \
@@ -221,14 +268,18 @@ fi
 
 rm -f "$KEY_PATH" "$ENROLL_JSON" "$COMPLETE_JSON"
 report done "Server ready" 100
+ui_emit_step verify "Server ready" 100
+UI_FINISHED=1
+ui_finish 0
 
 cat <<EOF
 
 n8code host is ready.
 
-  Server:  ${LABEL} (${HOST_NAME} / ${HOST_IP})
-  Incus:   ${INCUS_VERSION:-see incus version}
-  Core:    ${IMAGE_FINGERPRINT:-see ${CORE_ROOT}/current}
+  Server:   ${LABEL} (${HOST_NAME} / ${HOST_IP})
+  Docker:   ${DOCKER_VERSION:-see docker --version}
+  Features: ${FEATURES:-none}
+  Core:     ${IMAGE_FINGERPRINT:-see ${CORE_ROOT}/current}
 
 Open the n8code app or dashboard and the server will appear under Servers.
 Create a workspace from it, then open the desktop or workbench.

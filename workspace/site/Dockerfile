@@ -1,0 +1,43 @@
+# Shared n8code Sites runtime image (Docker).
+#
+# One image serves both roles:
+#   N8CODE_ROLE=edge  n8code-edge (Caddy + edge router + on-demand TLS ask)
+#   N8CODE_ROLE=site  per-site container (static server / service proxy)
+#
+# Built on the customer's own host from the public engine checkout and official
+# upstream packages (Ubuntu 24.04, NodeSource Node 22, Caddy). No prebuilt blob
+# is downloaded. Build context is the engine workspace/ directory:
+#   docker build -f workspace/site/Dockerfile workspace/
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+ARG APT_MIRROR=""
+RUN if [ -n "$APT_MIRROR" ]; then \
+      sed -i -E "s#https?://(archive|security)\.ubuntu\.com/ubuntu#${APT_MIRROR}#g" /etc/apt/sources.list.d/ubuntu.sources; \
+    fi \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl gnupg procps \
+ && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+ && apt-get install -y --no-install-recommends nodejs caddy \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd --system n8code \
+ && useradd --system --gid n8code --home-dir /var/lib/n8code --shell /usr/sbin/nologin n8code \
+ && install -d -m 0755 /opt/n8code/site /opt/n8code/edge /etc/n8code /etc/caddy \
+ && install -d -m 0755 /srv/n8code-site /srv/n8code-site/deployments \
+ && install -d -m 0755 -o n8code -g n8code /var/lib/n8code /srv/n8code-site /srv/n8code-site/deployments
+
+COPY site/server.mjs /opt/n8code/site/server.mjs
+COPY edge/router.mjs /opt/n8code/edge/router.mjs
+COPY edge/Caddyfile /etc/caddy/Caddyfile
+COPY site/init.sh /usr/local/bin/n8code-site-init
+
+RUN chmod 0755 /usr/local/bin/n8code-site-init \
+ && chmod 0644 /opt/n8code/site/server.mjs /opt/n8code/edge/router.mjs /etc/caddy/Caddyfile
+
+EXPOSE 80 443 8080 8081
+
+ENTRYPOINT ["/usr/local/bin/n8code-site-init"]

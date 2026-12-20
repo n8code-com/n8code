@@ -2,8 +2,9 @@
 # n8code hosted server installer.
 #
 # This is the script served by https://get.n8code.com. It claims a one-time
-# enrollment token, downloads the current golden image and the host installer,
-# provisions Incus, and reports the server back to the fleet.
+# enrollment token, stages the current public engine release, provisions the
+# Docker workspace host (Docker 27.x + CRIU, n8code core and the selected shared
+# features) and reports the server back to the fleet.
 #
 # Usage:
 #   curl -fsSL https://get.n8code.com | sudo bash -s -- --enroll n8_...
@@ -39,7 +40,13 @@ ENGINE_VERSION=""
 
 log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m[n8code]\033[0m %s\n' "$*" >&2; }
-die() { printf '\n\033[1;31m[n8code]\033[0m %s\n' "$*" >&2; exit 1; }
+die() {
+  printf '\n\033[1;31m[n8code]\033[0m %s\n' "$*" >&2
+  if declare -F ui_emit_line >/dev/null 2>&1; then
+    ui_emit_line "ERROR|$*"
+  fi
+  exit 1
+}
 
 # Report install progress to the control plane so the app's Add server dialog
 # renders the same download bar as the host update. The enrollment token is the
@@ -69,7 +76,7 @@ usage() {
 Usage:
   n8code install --enroll TOKEN   Enroll and install this server
   n8code update                   Stage a new core release and switch it atomically
-  n8code update --rollback        Switch back to the previous core release
+  n8code update --rollback        Switch back to the previous core release and host config
   n8code uninstall                Remove everything n8code installed on this host
   n8code enable-updates           Allow the key-only host user to run updates
   n8code reboot                   Reboot this server (scheduled detached)
@@ -80,6 +87,8 @@ Install options:
   --control-plane URL     API base URL (default https://api.sg.n8code.com).
   --name NAME             Server label override.
   --admin-cidr CIDR       Extra fail2ban allow-list CIDR.
+  --features LIST         Shared features to enable: sites, display, android
+                          (comma separated; default: none).
   --yes                   Skip the confirmation prompt.
   -h, --help              Show this help.
 
@@ -114,9 +123,9 @@ run_status() {
     echo "No $HOST_ENV found; this host has not been installed with n8code."
   fi
   echo
-  if command -v incus >/dev/null 2>&1; then
-    incus profile list --format csv -c n 2>/dev/null || true
-    incus image alias list --format csv 2>/dev/null || true
+  if command -v docker >/dev/null 2>&1; then
+    docker --version 2>/dev/null || true
+    docker ps -a --filter name=n8code --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}' 2>/dev/null || true
   fi
 }
 

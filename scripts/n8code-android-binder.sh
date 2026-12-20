@@ -18,6 +18,13 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
+# Standalone runs can warm the cached Ubuntu apt mirror; install-host already
+# probed it. Keeps Docker builds accelerated without probing per build.
+MIRROR_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/n8code-mirrors.sh"
+if [ -f "$MIRROR_HELPER" ] && [ ! -f /etc/n8code/mirror.env ] && command -v curl >/dev/null 2>&1; then
+  bash "$MIRROR_HELPER" configure apt >/dev/null 2>&1 || true
+fi
+
 binder_available() {
   grep -qw binder /proc/filesystems 2>/dev/null
 }

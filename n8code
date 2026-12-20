@@ -2,8 +2,9 @@
 # n8code hosted server installer.
 #
 # This is the script served by https://get.n8code.com. It claims a one-time
-# enrollment token, downloads the current golden image and the host installer,
-# provisions Incus, and reports the server back to the fleet.
+# enrollment token, stages the current public engine release, provisions the
+# Docker workspace host (Docker 27.x + CRIU, n8code core and the selected shared
+# features) and reports the server back to the fleet.
 #
 # Usage:
 #   curl -fsSL https://get.n8code.com | sudo bash -s -- --enroll n8_...
@@ -39,7 +40,13 @@ ENGINE_VERSION=""
 
 log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m[n8code]\033[0m %s\n' "$*" >&2; }
-die() { printf '\n\033[1;31m[n8code]\033[0m %s\n' "$*" >&2; exit 1; }
+die() {
+  printf '\n\033[1;31m[n8code]\033[0m %s\n' "$*" >&2
+  if declare -F ui_emit_line >/dev/null 2>&1; then
+    ui_emit_line "ERROR|$*"
+  fi
+  exit 1
+}
 
 # Report install progress to the control plane so the app's Add server dialog
 # renders the same download bar as the host update. The enrollment token is the
@@ -69,7 +76,7 @@ usage() {
 Usage:
   n8code install --enroll TOKEN   Enroll and install this server
   n8code update                   Stage a new core release and switch it atomically
-  n8code update --rollback        Switch back to the previous core release
+  n8code update --rollback        Switch back to the previous core release and host config
   n8code uninstall                Remove everything n8code installed on this host
   n8code enable-updates           Allow the key-only host user to run updates
   n8code reboot                   Reboot this server (scheduled detached)
@@ -80,6 +87,8 @@ Install options:
   --control-plane URL     API base URL (default https://api.sg.n8code.com).
   --name NAME             Server label override.
   --admin-cidr CIDR       Extra fail2ban allow-list CIDR.
+  --features LIST         Shared features to enable: sites, display, android
+                          (comma separated; default: none).
   --yes                   Skip the confirmation prompt.
   -h, --help              Show this help.
 
@@ -114,12 +123,266 @@ run_status() {
     echo "No $HOST_ENV found; this host has not been installed with n8code."
   fi
   echo
-  if command -v incus >/dev/null 2>&1; then
-    incus profile list --format csv -c n 2>/dev/null || true
-    incus image alias list --format csv 2>/dev/null || true
+  if command -v docker >/dev/null 2>&1; then
+    docker --version 2>/dev/null || true
+    docker ps -a --filter name=n8code --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}' 2>/dev/null || true
   fi
 }
 
+# ---------------------------------------------------------------------------
+# Full-screen terminal installer (TTY only; N8CODE_NO_UI=1 or pipes use logs)
+# ---------------------------------------------------------------------------
+UI_ACTIVE=0
+UI_EVENTS_FILE=""
+UI_STOP_FILE=""
+UI_RENDER_PID=""
+UI_LOG_PATH=""
+UI_START_TIME=0
+UI_FRAME=0
+UI_LINE_CURSOR=0
+UI_ERROR_TEXT=""
+UI_DETAIL_TEXT=""
+UI_PROGRESS_DONE=0
+UI_PROGRESS_TOTAL=0
+UI_STEP_IDS=()
+UI_STEP_LABELS=()
+UI_STEP_STATES=()
+UI_STEP_PERCENTS=()
+UI_CURRENT_STEP=-1
+
+ui_color_enabled() {
+  [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != "dumb" ]
+}
+
+ui_color() {
+  if ui_color_enabled; then printf '\033[%sm' "$1"; fi
+}
+
+ui_emit_line() {
+  [ "$UI_ACTIVE" = "1" ] && [ -n "$UI_EVENTS_FILE" ] || return 0
+  local line
+  line="$(printf '%s' "$*" | tr '|\r\n' '   ')"
+  printf '%s\n' "$line" >>"$UI_EVENTS_FILE" 2>/dev/null || true
+}
+
+ui_emit_step() {
+  ui_emit_line "STEP|$1|$2|${3:-0}"
+}
+
+ui_handle_event() {
+  local line="$1" kind a b c d
+  IFS='|' read -r kind a b c d <<<"$line"
+  case "$kind" in
+    STEP)
+      local idx=-1 i
+      for i in "${!UI_STEP_IDS[@]}"; do
+        if [ "${UI_STEP_IDS[$i]}" = "$a" ]; then idx=$i; break; fi
+      done
+      if [ "$idx" -lt 0 ]; then
+        idx="${#UI_STEP_IDS[@]}"
+        UI_STEP_IDS+=("$a")
+        UI_STEP_LABELS+=("$b")
+        UI_STEP_STATES+=("active")
+        UI_STEP_PERCENTS+=("${c:-0}")
+      else
+        UI_STEP_LABELS[$idx]="$b"
+        UI_STEP_STATES[$idx]="active"
+        UI_STEP_PERCENTS[$idx]="${c:-0}"
+      fi
+      for i in "${!UI_STEP_IDS[@]}"; do
+        if [ "$i" -lt "$idx" ] && [ "${UI_STEP_STATES[$i]}" = "active" ]; then
+          UI_STEP_STATES[$i]="done"
+        fi
+      done
+      UI_CURRENT_STEP="$idx"
+      UI_PROGRESS_DONE=0
+      UI_PROGRESS_TOTAL=0
+      UI_DETAIL_TEXT=""
+      ;;
+    PROGRESS)
+      UI_PROGRESS_DONE="${a:-0}"
+      UI_PROGRESS_TOTAL="${b:-0}"
+      UI_DETAIL_TEXT="$c"
+      ;;
+    DETAIL)
+      UI_DETAIL_TEXT="$a"
+      ;;
+    ERROR)
+      UI_ERROR_TEXT="$a"
+      if [ "$UI_CURRENT_STEP" -ge 0 ]; then
+        UI_STEP_STATES[$UI_CURRENT_STEP]="failed"
+      fi
+      ;;
+    DONE)
+      local i
+      for i in "${!UI_STEP_IDS[@]}"; do
+        UI_STEP_STATES[$i]="done"
+      done
+      UI_CURRENT_STEP=-1
+      UI_PROGRESS_DONE=0
+      UI_PROGRESS_TOTAL=0
+      ;;
+  esac
+}
+
+ui_step_icon() {
+  local state="$1" frame="$2"
+  local -a spinners=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
+  case "$state" in
+    done) printf '✓' ;;
+    failed) printf '✗' ;;
+    active) printf '%s' "${spinners[$((frame % 10))]}" ;;
+    *) printf '·' ;;
+  esac
+}
+
+ui_render_line() {
+  printf '\033[2K%s\n' "$1"
+}
+
+ui_draw() {
+  local C0 C1 C2 C3 C4 CB CD CR
+  C0="$(ui_color '0')"
+  C1="$(ui_color '38;5;51')"
+  C2="$(ui_color '38;5;213')"
+  C3="$(ui_color '38;5;114')"
+  C4="$(ui_color '38;5;220')"
+  CB="$(ui_color '1')"
+  CD="$(ui_color '2')"
+  CR="$(ui_color '31')"
+  local elapsed=$((SECONDS - UI_START_TIME))
+  local etime
+  etime="$(printf '%02d:%02d' $((elapsed / 60)) $((elapsed % 60)))"
+  local logo=(
+    '  ███╗   ██╗ █████╗   ██████╗ ██████╗ ██████╗ ███████╗'
+    '  ████╗  ██║██╔══██╗ ██╔════╝██╔═══██╗██╔══██╗██╔════╝'
+    '  ██╔██╗ ██║╚█████╔╝ ██║     ██║   ██║██║  ██║█████╗  '
+    '  ██║╚██╗██║██╔══██╗ ██║     ██║   ██║██║  ██║██╔══╝  '
+    '  ██║ ╚████║╚█████╔╝ ╚██████╗╚██████╔╝██████╔╝███████╗'
+    '  ╚═╝  ╚═══╝ ╚════╝   ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝'
+  )
+  printf '\033[H'
+  printf '\033[2K\n'
+  local l
+  for l in "${logo[@]}"; do
+    printf '\033[2K%b%s%b\n' "$CB$C1" "$l" "$C0"
+  done
+  printf '\033[2K  %bN8 CODE%b %b//%b %bHOST INSTALLER%b  %b self-hosted workspace node · docker + criu + core %b\n' \
+    "$CB$C2" "$C0" "$CD" "$C0" "$CB$CD" "$C0" "$CD" "$C0"
+  printf '\033[2K\n'
+  printf '\033[2K  %bnode%b    %s (%s)\n' "$CD" "$C0" "${UI_INFO_LABEL:-server}" "${UI_INFO_HOST:-unknown}"
+  printf '\033[2K  %bsystem%b  %s · %s vCPU · %s MB RAM\n' "$CD" "$C0" "${UI_INFO_OS:-Linux}" "${UI_INFO_CPU:-?}" "${UI_INFO_MEM:-?}"
+  printf '\033[2K  %bfeatures%b %s\n' "$CD" "$C0" "${UI_INFO_FEATURES:-none}"
+  printf '\033[2K  %b%s%b\n' "$CD" "──────────────────────────────────────────────────────────────────────────" "$C0"
+
+  local i state label icon percent row_color extra
+  for i in "${!UI_STEP_IDS[@]}"; do
+    state="${UI_STEP_STATES[$i]}"
+    label="${UI_STEP_LABELS[$i]}"
+    icon="$(ui_step_icon "$state" "$UI_FRAME")"
+    case "$state" in
+      done) row_color="$C3" ;;
+      failed) row_color="$CR" ;;
+      active) row_color="$C4" ;;
+      *) row_color="$CD" ;;
+    esac
+    printf '\033[2K  %b[%s]%b %s\n' "$row_color" "$icon" "$C0" "$label"
+    if [ "$i" = "$UI_CURRENT_STEP" ] && [ "$state" = "active" ]; then
+      if [ "$UI_PROGRESS_TOTAL" -gt 0 ] 2>/dev/null; then
+        local width=24 filled=0 pct=0
+        pct=$((UI_PROGRESS_DONE * 100 / UI_PROGRESS_TOTAL))
+        [ "$pct" -gt 100 ] && pct=100
+        filled=$((UI_PROGRESS_DONE * width / UI_PROGRESS_TOTAL))
+        local bar="" j
+        for ((j = 0; j < width; j += 1)); do
+          if [ "$j" -lt "$filled" ]; then bar="${bar}█"; else bar="${bar}░"; fi
+        done
+        printf '\033[2K      %b%s%b %d/%d  %b%s%b\n' "$C1" "$bar" "$C0" "$UI_PROGRESS_DONE" "$UI_PROGRESS_TOTAL" "$CD" "${UI_DETAIL_TEXT}" "$C0"
+      elif [ -n "$UI_DETAIL_TEXT" ]; then
+        printf '\033[2K      %b→ %s%b\n' "$CD" "$UI_DETAIL_TEXT" "$C0"
+      fi
+    fi
+  done
+  if [ -n "$UI_ERROR_TEXT" ]; then
+    printf '\033[2K\n'
+    printf '\033[2K  %bERROR%b %s\n' "$CR$CB" "$C0" "$UI_ERROR_TEXT"
+  fi
+  printf '\033[2K\n'
+  printf '\033[2K  %belapsed%b %s   %blog%b %s\n' "$CD" "$C0" "$etime" "$CD" "$C0" "${UI_LOG_PATH:-/var/lib/n8code/install.log}"
+  printf '\033[2K\033[J'
+}
+
+ui_render_loop() {
+  local line total=0
+  while true; do
+    if [ -s "$UI_EVENTS_FILE" ]; then
+      mapfile -t -O "$UI_LINE_CURSOR" _ui_new_lines < <(tail -n +$((UI_LINE_CURSOR + 1)) "$UI_EVENTS_FILE")
+      # mapfile -O starts numbering at cursor; iterate the new entries only.
+      local i
+      total="$(wc -l <"$UI_EVENTS_FILE" 2>/dev/null || echo 0)"
+      total="${total// /}"
+      for ((i = UI_LINE_CURSOR; i < total; i += 1)); do
+        line="${_ui_new_lines[$i]:-}"
+        [ -n "$line" ] && ui_handle_event "$line"
+      done
+      UI_LINE_CURSOR="$total"
+    fi
+    UI_FRAME=$((UI_FRAME + 1))
+    ui_draw
+    if [ -f "$UI_STOP_FILE" ]; then
+      break
+    fi
+    sleep 0.1
+  done
+}
+
+ui_init() {
+  [ "${N8CODE_NO_UI:-0}" = "1" ] && return 0
+  [ -t 1 ] || return 0
+  [ -r /dev/tty ] || return 0
+  [ -w /dev/tty ] || return 0
+  UI_ACTIVE=1
+  UI_EVENTS_FILE="$(mktemp "${TMPDIR:-/tmp}/n8code-ui-events.XXXXXX")"
+  UI_STOP_FILE="$(mktemp "${TMPDIR:-/tmp}/n8code-ui-stop.XXXXXX")"
+  rm -f "$UI_STOP_FILE"
+  UI_LOG_PATH="${N8CODE_LOG_FILE:-/var/lib/n8code/install.log}"
+  mkdir -p "$(dirname "$UI_LOG_PATH")" 2>/dev/null || true
+  : >"$UI_LOG_PATH" 2>/dev/null || true
+  export N8CODE_UI_EVENTS="$UI_EVENTS_FILE"
+  export N8CODE_LOG_FILE="$UI_LOG_PATH"
+  UI_START_TIME=$SECONDS
+  printf '\033[?1049h\033[?25l\033[2J\033[H' >/dev/tty
+  # Hide the installer's raw output; it goes to the log file and the TUI shows
+  # curated progress events instead.
+  exec >>"$UI_LOG_PATH" 2>&1
+  ui_render_loop </dev/null >/dev/tty 2>&1 &
+  UI_RENDER_PID=$!
+}
+
+ui_finish() {
+  local rc="${1:-0}"
+  [ "$UI_ACTIVE" = "1" ] || return 0
+  if [ "$rc" -eq 0 ]; then
+    ui_emit_line "DONE|100"
+  else
+    [ -n "$UI_ERROR_TEXT" ] || ui_emit_line "ERROR|Installer failed (exit ${rc}); see ${UI_LOG_PATH}"
+  fi
+  sleep 0.25
+  touch "$UI_STOP_FILE" 2>/dev/null || true
+  if [ -n "$UI_RENDER_PID" ]; then
+    wait "$UI_RENDER_PID" 2>/dev/null || true
+  fi
+  printf '\033[?25h\033[?1049l' >/dev/tty 2>/dev/null || true
+  rm -f "$UI_EVENTS_FILE" "$UI_STOP_FILE" 2>/dev/null || true
+  UI_ACTIVE=0
+  if [ -e /dev/tty ] && [ -w /dev/tty ]; then
+    exec >/dev/tty 2>&1
+  fi
+  if [ "$rc" -ne 0 ] && [ -f "$UI_LOG_PATH" ]; then
+    printf '\n\033[1;31m[n8code]\033[0m Installer failed (exit %s). Last lines of %s:\n' "$rc" "$UI_LOG_PATH" >&2
+    tail -n 20 "$UI_LOG_PATH" >&2 || true
+  fi
+}
 # The engine is a plain checkout of the public repository staged into
 # /opt/n8code/core/releases/<id> and activated with an atomic `current`
 # symlink. Running workspaces mount /opt/n8code/core read-only and resolve
@@ -158,11 +421,189 @@ fail_update() {
   die "$message"
 }
 
+restore_point_event() {
+  local id="$1" created="$2"
+  if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
+    printf '%s\n' "$(jq -cn --arg id "$id" --arg createdAt "$created" \
+      '{event:"restore_point",id:$id,createdAt:$createdAt}')"
+  fi
+}
+
+RESTORE_POINT_ID=""
+RESTORE_POINT_CREATED_AT=""
+
+# Host-config restore points cover only n8code-owned host configuration.
+# User workspace containers, their volumes and project data are never
+# snapshotted, stopped or modified by an update.
+restore_managed_paths() {
+  local entry match pattern
+  local root="${N8CODE_HOST_ROOT:-}"
+  root="${root%/}"
+  for entry in \
+    etc/n8code \
+    etc/sudoers.d/n8code-update \
+    etc/sudoers.d/n8code-checkpoint-restore \
+    usr/local/bin/n8code \
+    usr/local/bin/n8code-checkpoint-restore \
+    etc/fail2ban/jail.d/n8code-sshd.local \
+    etc/sysctl.d/99-n8code-incus.conf \
+    etc/systemd/system/docker.service.d/n8code-binder.conf \
+    etc/modules-load.d/n8code-binder.conf \
+    etc/modprobe.d/n8code-binder.conf \
+    etc/tmpfiles.d/n8code-binderfs.conf \
+    etc/docker/daemon.json \
+    etc/criu/runc.conf \
+    etc/apt/sources.list.d/docker.list \
+    etc/apt/sources.list.d/zabbly-incus-stable.list \
+    etc/apt/keyrings/docker.asc \
+    etc/apt/keyrings/zabbly.gpg; do
+    [ -e "${root}/$entry" ] || [ -L "${root}/$entry" ] || continue
+    printf '%s\n' "$entry"
+  done
+  for pattern in \
+    "etc/systemd/system/n8code-*.service" \
+    "etc/systemd/system/*.wants/n8code-*.service" \
+    "etc/apt/sources.list.d/*criu*" \
+    "etc/apt/keyrings/*criu*" \
+    "usr/share/keyrings/*criu*"; do
+    for match in "${root}"/$pattern; do
+      [ -e "$match" ] || [ -L "$match" ] || continue
+      printf '%s\n' "${match#"${root}/"}"
+    done
+  done
+}
+
+save_restore_point() {
+  local points_dir="${N8CODE_RESTORE_ROOT:-$WORK_DIR/restore-points}"
+  install -d -m 0700 "$points_dir" || fail_update "Could not create the host restore point directory"
+  RESTORE_POINT_CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  local id tmp
+  id="$(date -u +%Y%m%dT%H%M%SZ)"
+  [ -e "$points_dir/$id" ] && id="${id}-$$"
+  tmp="$(mktemp -d "$points_dir/.restore-point.XXXXXX")" \
+    || fail_update "Could not create a host restore point"
+  chmod 0700 "$tmp"
+  local -a paths=()
+  mapfile -t paths < <(restore_managed_paths | LC_ALL=C sort -u)
+  if [ "${#paths[@]}" -gt 0 ]; then
+    local tar_root="${N8CODE_HOST_ROOT:-/}"
+    tar_root="${tar_root%/}"
+    [ -n "$tar_root" ] || tar_root="/"
+    printf '%s\n' "${paths[@]}" >"$tmp/paths.txt"
+    if ! tar -czf "$tmp/host-config.tar.gz" -C "$tar_root" "${paths[@]}"; then
+      rm -rf "$tmp"
+      fail_update "Could not archive the host configuration for the restore point"
+    fi
+  else
+    : >"$tmp/paths.txt"
+  fi
+  local current_target previous_target
+  current_target="$(readlink "$CORE_ROOT/current" 2>/dev/null || true)"
+  previous_target="$(readlink "$CORE_ROOT/previous" 2>/dev/null || true)"
+  if ! jq -cn \
+    --arg id "$id" \
+    --arg createdAt "$RESTORE_POINT_CREATED_AT" \
+    --arg release "$current_target" \
+    --arg previousRelease "$previous_target" \
+    '{id:$id,createdAt:$createdAt,release:$release,previousRelease:$previousRelease}' \
+    >"$tmp/meta.json"; then
+    rm -rf "$tmp"
+    fail_update "Could not write the restore point metadata"
+  fi
+  chmod 0600 "$tmp"/* 2>/dev/null || true
+  if ! mv "$tmp" "$points_dir/$id"; then
+    rm -rf "$tmp"
+    fail_update "Could not store the host restore point"
+  fi
+  RESTORE_POINT_ID="$id"
+  local old
+  while IFS= read -r old; do
+    [ -n "$old" ] || continue
+    rm -rf "$points_dir/$old"
+  done < <(ls -1 "$points_dir" 2>/dev/null | grep -v '^\.' | LC_ALL=C sort -r | tail -n +4)
+  log "Host restore point saved: ${points_dir}/${id}"
+}
+
+latest_restore_point() {
+  local points_dir="${N8CODE_RESTORE_ROOT:-$WORK_DIR/restore-points}"
+  [ -d "$points_dir" ] || return 0
+  ls -1 "$points_dir" 2>/dev/null | grep -v '^\.' | LC_ALL=C sort -r | head -1 || true
+}
+
+restore_host_config() {
+  local id point archive
+  id="$(latest_restore_point)"
+  if [ -z "$id" ]; then
+    log "No host restore point found; restoring the core release only"
+    return 0
+  fi
+  point="${N8CODE_RESTORE_ROOT:-$WORK_DIR/restore-points}/$id"
+  archive="$point/host-config.tar.gz"
+  if [ ! -d "$point" ] || [ ! -f "$point/paths.txt" ] || [ ! -f "$archive" ]; then
+    log "Restore point ${id} is incomplete; restoring the core release only"
+    return 0
+  fi
+  local current_list snapshot_list
+  current_list="$(mktemp)"
+  snapshot_list="$(mktemp)"
+  restore_managed_paths | LC_ALL=C sort -u >"$current_list"
+  LC_ALL=C sort -u "$point/paths.txt" >"$snapshot_list"
+  local root="${N8CODE_HOST_ROOT:-}"
+  root="${root%/}"
+  local tar_root="${root:-/}"
+  local path
+  # Remove managed host files created after the snapshot and replace /etc/n8code
+  # so files added by the newer release do not survive the rollback.
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    if [ "$path" = "etc/n8code" ]; then
+      rm -rf "${root}/$path"
+    else
+      rm -f "${root}/$path"
+    fi
+  done < <(comm -23 "$current_list" "$snapshot_list")
+  if grep -qx 'etc/n8code' "$snapshot_list"; then
+    rm -rf "${root}/etc/n8code"
+  fi
+  # Restore everything except the running CLI. The CLI is replaced atomically
+  # so bash keeps reading the old inode while this rollback is still running.
+  if ! tar -xzf "$archive" -C "$tar_root" --numeric-owner -p --exclude='usr/local/bin/n8code'; then
+    rm -f "$current_list" "$snapshot_list"
+    fail_update "Could not restore host configuration from restore point ${id}"
+  fi
+  if grep -qx 'usr/local/bin/n8code' "$snapshot_list"; then
+    local cli_tmp
+    cli_tmp="$(mktemp "${root}/usr/local/bin/.n8code-restore.XXXXXX")"
+    if tar -xzf "$archive" -O 'usr/local/bin/n8code' >"$cli_tmp"; then
+      chmod 0755 "$cli_tmp"
+      mv -f "$cli_tmp" "${root}/usr/local/bin/n8code"
+    else
+      rm -f "$cli_tmp"
+      rm -f "$current_list" "$snapshot_list"
+      fail_update "Could not restore the n8code CLI from restore point ${id}"
+    fi
+  fi
+  rm -f "$current_list" "$snapshot_list"
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  log "Host configuration restored from restore point ${id}"
+}
+
 # Migrate a pre-release layout where the engine checkout lived directly at
 # /opt/n8code/core. The stable core directory inode (mounted by running
 # workspaces) must stay intact; only its contents move under releases/.
 ensure_core_layout() {
   install -d -m 0755 "$CORE_ROOT" "$CORE_ROOT/releases" "$CORE_ROOT/toolchains"
+  # Releases staged before the mktemp mode fix can still be 0700, and
+  # workspaces read helpers through `current`. Repair every release directory
+  # (including `previous`, used by rollback) before anything is activated.
+  local release
+  for release in "$CORE_ROOT"/releases/*; do
+    if [ -d "$release" ] && [ ! -L "$release" ]; then
+      chmod 0755 "$release" 2>/dev/null || true
+    fi
+  done
   if [ ! -L "$CORE_ROOT/current" ] && [ -d "$CORE_ROOT/.git" ]; then
     log "Migrating legacy core checkout into staged releases layout"
     local legacy_rel="releases/legacy-$(date -u +%Y%m%d%H%M%S)"
@@ -222,8 +663,12 @@ fetch_engine() {
   for required in \
     n8code install-host.sh \
     scripts/n8code-core-setup.sh scripts/n8code-shared-containers.sh \
+    scripts/n8code-sites.sh scripts/n8code-ui.sh \
+    scripts/docker-host-setup.sh \
     scripts/n8code-android.sh scripts/n8code-android-binder.sh \
-    scripts/workspace-bundles.sh workspace/dev/Dockerfile; do
+    scripts/n8code-mirrors.sh \
+    scripts/workspace-bundles.sh workspace/dev/Dockerfile \
+    workspace/site/Dockerfile; do
     if [ ! -f "$staging/$required" ]; then
       rm -rf "$staging"
       die "Engine release validation failed: missing ${required}"
@@ -234,8 +679,13 @@ fetch_engine() {
   if ! bash -n "$staging/n8code" >/dev/null 2>&1 \
     || ! bash -n "$staging/install-host.sh" >/dev/null 2>&1 \
     || ! bash -n "$staging/scripts/n8code-core-setup.sh" >/dev/null 2>&1 \
+    || ! bash -n "$staging/scripts/n8code-shared-containers.sh" >/dev/null 2>&1 \
+    || ! bash -n "$staging/scripts/n8code-sites.sh" >/dev/null 2>&1 \
+    || ! bash -n "$staging/scripts/n8code-ui.sh" >/dev/null 2>&1 \
+    || ! bash -n "$staging/scripts/docker-host-setup.sh" >/dev/null 2>&1 \
     || ! bash -n "$staging/scripts/n8code-android.sh" >/dev/null 2>&1 \
-    || ! bash -n "$staging/scripts/n8code-android-binder.sh" >/dev/null 2>&1; then
+    || ! bash -n "$staging/scripts/n8code-android-binder.sh" >/dev/null 2>&1 \
+    || ! bash -n "$staging/scripts/n8code-mirrors.sh" >/dev/null 2>&1; then
     rm -rf "$staging"
     die "Engine release validation failed: shell syntax error"
   fi
@@ -261,12 +711,14 @@ fetch_engine() {
 }
 
 run_update() {
-  local rollback=0 scope=""
+  local rollback=0 scope="" features_arg=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --rollback) rollback=1; shift ;;
       --scope) scope="${2:-}"; shift 2 ;;
       --scope=*) scope="${1#*=}"; shift ;;
+      --features) features_arg="${2:-}"; shift 2 ;;
+      --features=*) features_arg="${1#*=}"; shift ;;
       --host-only) scope="host"; shift ;;
       --all) scope="all"; shift ;;
       *) shift ;;
@@ -274,12 +726,14 @@ run_update() {
   done
   local host_env
   host_env="$(find_host_env)"
+  local saved_features=""
   if [ -f "$host_env" ]; then
+    saved_features="$(grep -E '^N8CODE_FEATURES=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
     # shellcheck disable=SC1090
     . "$host_env"
   fi
-  local image_name="${N8CODE_IMAGE:-n8code}"
-  local profile_name="${N8CODE_PROFILE:-n8code-ws}"
+  local features="$features_arg"
+  [ -n "$features" ] || features="${N8CODE_FEATURES:-$saved_features}"
   local ssh_user="${N8CODE_SSH_USER:-${SUDO_USER:-n8code}}"
   local control_plane="${N8CODE_CONTROL_PLANE:-$CONTROL_PLANE}"
   control_plane="${control_plane%/}"
@@ -300,6 +754,7 @@ run_update() {
     cur_target="$(readlink "$CORE_ROOT/current" 2>/dev/null || true)"
     [ -n "$prev_target" ] || die "No previous core release to roll back to"
     [ -d "$CORE_ROOT/$prev_target" ] || die "Previous core release directory is missing: $prev_target"
+    restore_host_config
     tmp="$CORE_ROOT/.current.$$"
     ln -s "$prev_target" "$tmp"
     mv -Tf "$tmp" "$CORE_ROOT/current"
@@ -314,6 +769,9 @@ run_update() {
   fi
 
   stage_event check "Starting the host update"
+  stage_event restore-point "Saving host restore point"
+  save_restore_point
+  restore_point_event "$RESTORE_POINT_ID" "$RESTORE_POINT_CREATED_AT"
   stage_event runtime "Fetching the public engine"
   fetch_engine
   local version="$ENGINE_VERSION"
@@ -338,19 +796,20 @@ run_update() {
     --ssh-pubkey-file "$key_file"
     --ssh-user "$ssh_user"
     --engine-dir "$STAGED_RELEASE_DIR"
-    --image-name "$image_name"
-    --profile "$profile_name"
     --image-version "$version"
     --image-fingerprint "$fingerprint"
     --control-plane "$control_plane"
-    --no-image
   )
+  if [ -n "$features" ]; then
+    installer_args+=(--features "$features")
+  fi
   bash "$installer_path" "${installer_args[@]}" || fail_update "Host installer failed"
 
   # Atomic activation: existing workspaces already mount /opt/n8code/core
   # read-only and resolve helper paths through current/...
-  stage_event build "Activating core release ${STAGED_RELEASE_ID}"
+  stage_event activate "Activating core release ${STAGED_RELEASE_ID}"
   activate_staged_release
+  stage_event finalize "Verifying the updated host"
 
   if [ "$docker_runtime" = "1" ]; then
     progress_event done 100 0 0 0 0
@@ -669,6 +1128,9 @@ run_enable_updates() {
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope host
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope image
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope host --features *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope image --features *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all --features *
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code reboot
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code uninstall --force --yes --detached
 EOF
@@ -712,6 +1174,7 @@ case "$COMMAND" in
 esac
 
 ASSUME_YES=0
+FEATURES=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --enroll|--token) TOKEN="${2:-}"; shift 2 ;;
@@ -722,6 +1185,11 @@ while [ $# -gt 0 ]; do
     --name=*) SERVER_NAME="${1#*=}"; shift ;;
     --admin-cidr) ADMIN_CIDR="${2:-}"; shift 2 ;;
     --admin-cidr=*) ADMIN_CIDR="${1#*=}"; shift ;;
+    --features) FEATURES="${2:-}"; shift 2 ;;
+    --features=*) FEATURES="${1#*=}"; shift ;;
+    --with-sites) FEATURES="${FEATURES:+$FEATURES,}sites"; shift ;;
+    --with-display) FEATURES="${FEATURES:+$FEATURES,}display"; shift ;;
+    --with-android) FEATURES="${FEATURES:+$FEATURES,}android"; shift ;;
     --yes|-y) ASSUME_YES=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown option: $1 (use --help)" ;;
@@ -732,11 +1200,30 @@ done
 [ -n "$TOKEN" ] || { usage; exit 2; }
 CONTROL_PLANE="${CONTROL_PLANE%/}"
 
+normalize_features() {
+  local raw="${1:-}" token out=""
+  local IFS=', '
+  for token in $raw; do
+    case "$token" in
+      sites|display|android) ;;
+      "") continue ;;
+      *) die "Unknown feature '${token}' (expected sites, display or android)" ;;
+    esac
+    case ",${out}," in
+      *",${token},"*) ;;
+      *) [ -n "$out" ] && out="${out},${token}" || out="$token" ;;
+    esac
+  done
+  printf '%s' "$out" | tr ',' '\n' | grep -v '^$' | LC_ALL=C sort -u | paste -sd, -
+}
+FEATURES="$(normalize_features "$FEATURES")"
+
 FAILURE_REPORTED=0
-on_error() {
+UI_FINISHED=0
+on_exit() {
   local code=$?
   rm -f "${KEY_PATH:-}" "${ENROLL_JSON:-}" "${COMPLETE_JSON:-}" 2>/dev/null || true
-  if [ "$code" -ne 0 ] && [ -n "${TOKEN:-}" ] && [ "$FAILURE_REPORTED" = "0" ]; then
+  if [ "$code" -ne 0 ] && [ "$FAILURE_REPORTED" = "0" ] && [ -n "${TOKEN:-}" ]; then
     FAILURE_REPORTED=1
     local message="Installer failed with exit ${code}"
     local body
@@ -749,9 +1236,12 @@ on_error() {
         --data "$body" >/dev/null 2>&1 || true
     fi
   fi
-  exit "$code"
+  if [ "$UI_FINISHED" = "0" ] && declare -F ui_finish >/dev/null 2>&1; then
+    UI_FINISHED=1
+    ui_finish "$code"
+  fi
 }
-trap on_error ERR
+trap on_exit EXIT
 
 . /etc/os-release
 case "${ID:-}" in
@@ -766,23 +1256,27 @@ esac
 
 case "$(uname -m)" in
   x86_64|amd64) ;;
-  *) die "The workspace image is amd64; this host is $(uname -m). Use an x86_64 server." ;;
+  *) die "n8code supports x86_64 workspace hosts; this host is $(uname -m)." ;;
 esac
 
-log "Installing n8code on ${PRETTY_NAME:-Ubuntu} ($(uname -r))"
-
+# The installer needs curl, jq and git before it can claim the token. Install
+# them quietly when the TUI is about to take over the terminal.
 if ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   case "${ID:-}" in
     ubuntu|debian|linuxmint|pop)
-      apt-get update
-      apt-get install -y --no-install-recommends ca-certificates curl git jq coreutils ;;
+      apt-get update >/dev/null 2>&1 || true
+      apt-get install -y --no-install-recommends ca-certificates curl git jq coreutils >/dev/null 2>&1
+      ;;
     fedora|rhel|centos|almalinux|rocky|ol)
-      dnf install -y ca-certificates curl git jq coreutils ;;
+      dnf install -y ca-certificates curl git jq coreutils >/dev/null 2>&1
+      ;;
     arch|manjaro)
-      pacman -Sy --noconfirm ca-certificates curl git jq coreutils ;;
+      pacman -Sy --noconfirm ca-certificates curl git jq coreutils >/dev/null 2>&1
+      ;;
     *)
-      apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git jq coreutils ;;
+      apt-get update >/dev/null 2>&1 && apt-get install -y --no-install-recommends ca-certificates curl git jq coreutils >/dev/null 2>&1
+      ;;
   esac
 fi
 
@@ -807,22 +1301,34 @@ ARCH="$(uname -m)"
 [ -n "$HOST_IP" ] || die "Could not determine the server's IP address. Pass --control-plane only after fixing networking."
 
 if [ "${DISK_FREE_GB:-0}" -lt 10 ] 2>/dev/null; then
-  warn "Only ${DISK_FREE_GB} GB free on /var. The workspace pool needs room for the image and project data."
+  warn "Only ${DISK_FREE_GB} GB free on /var. Workspace data and container images need room."
 fi
 
 if [ "$ASSUME_YES" != "1" ] && [ -t 0 ]; then
   cat <<EOF
 
 This will:
-  - install the host runtime (Docker workspace runtime + CRIU, and Incus for shared/site containers),
-  - install n8code core and its shared toolchains on the host,
-  - create the key-only n8code SSH user,
+  - install the Docker workspace runtime (docker 27.x + CRIU) and n8code core,
+  - create the key-only n8code SSH user and SSH protection,
+  - enable shared features: ${FEATURES:-none},
   - enroll this server (${HOST_NAME} / ${HOST_IP}) in the fleet.
 
 EOF
   read -r -p "Continue? [y/N] " answer
   case "$answer" in y|Y|yes|YES) ;; *) die "Aborted." ;; esac
 fi
+
+# Full-screen terminal installer when attached to a TTY.
+UI_INFO_LABEL="${SERVER_NAME:-$HOST_NAME}"
+UI_INFO_HOST="$HOST_IP"
+UI_INFO_OS="${PRETTY_NAME:-Linux}"
+UI_INFO_CPU="$CPU_COUNT"
+UI_INFO_MEM="$MEMORY_MB"
+UI_INFO_FEATURES="${FEATURES:-none · core only}"
+ui_init
+
+ui_emit_step claim "Enrolling server"
+report claim "Enrolled ${LABEL:-$HOST_NAME}" 5
 
 ENROLL_PAYLOAD="$(jq -n \
   --arg token "$TOKEN" \
@@ -865,40 +1371,43 @@ LABEL="$(claim label)"
 # from the public engine repository as text files.
 log "Enrolled as ${LABEL} (${NODE_ID})"
 report claim "Enrolled ${LABEL}" 5
+ui_emit_step claim "Enrolled as ${LABEL}" 8
 
+ui_emit_step runtime "Fetching n8code engine"
 report runtime "Downloading the engine" 10
 fetch_engine
 activate_staged_release
+ui_emit_step runtime "n8code ${ENGINE_VERSION} staged" 25
 
 printf '%s\n' "$PUBLIC_KEY" >"$KEY_PATH"
 chmod 0600 "$KEY_PATH"
 
 INSTALL_ARGS=(--ssh-pubkey-file "$KEY_PATH" --ssh-user n8code --yes
   --engine-dir "$ENGINE_DIR"
-  --control-plane "$CONTROL_PLANE")
-# Legacy Incus workspace images are removed; Docker workspaces use n8code core
-# and the dev base image built on demand. Incus only hosts site/edge containers.
-INSTALL_ARGS+=(--no-image)
-
-report host "Installing the host runtime and n8code core" 40
-log "Provisioning the host Docker runtime, n8code core and shared containers"
+  --control-plane "$CONTROL_PLANE"
+  --features "$FEATURES")
 if [ -n "$ADMIN_CIDR" ]; then
   INSTALL_ARGS+=(--admin-cidr "$ADMIN_CIDR")
 fi
-bash "$ENGINE_DIR/install-host.sh" "${INSTALL_ARGS[@]}"
-report verify "Verifying the host" 94
 
-INCUS_VERSION="$(incus version 2>/dev/null | head -1 | awk '{print $NF}' || true)"
+report host "Installing the Docker runtime, n8code core and shared features" 40
+ui_emit_step install "Installing host runtime, core & features" 30
+log "Provisioning the host Docker runtime, n8code core and shared features (${FEATURES:-none})"
+bash "$ENGINE_DIR/install-host.sh" "${INSTALL_ARGS[@]}"
+
+report verify "Verifying the host" 94
+ui_emit_step verify "Verifying the host"
+DOCKER_VERSION="$(docker --version 2>/dev/null | sed -n 's/^Docker version \([^,]*\).*/\1/p' || true)"
 IMAGE_FINGERPRINT="$(readlink "$CORE_ROOT/current" 2>/dev/null || true)"
 
 log "Reporting the server to the fleet"
-report verify "Reporting the server" 97
 COMPLETE_PAYLOAD="$(jq -n \
   --arg token "$TOKEN" \
   --arg host "$HOST_IP" \
-  --arg incusVersion "$INCUS_VERSION" \
+  --arg dockerVersion "$DOCKER_VERSION" \
   --arg imageFingerprint "$IMAGE_FINGERPRINT" \
-  '{token:$token,host:$host,incusVersion:$incusVersion,imageFingerprint:$imageFingerprint}')"
+  --arg features "$FEATURES" \
+  '{token:$token,host:$host,dockerVersion:$dockerVersion,imageFingerprint:$imageFingerprint,features:$features}')"
 COMPLETE_HTTP="$(curl -sS --max-time 60 -o "$COMPLETE_JSON" -w '%{http_code}' \
   -X POST "${CONTROL_PLANE}/api/fleet/enroll/complete" \
   -H 'content-type: application/json' \
@@ -921,14 +1430,18 @@ fi
 
 rm -f "$KEY_PATH" "$ENROLL_JSON" "$COMPLETE_JSON"
 report done "Server ready" 100
+ui_emit_step verify "Server ready" 100
+UI_FINISHED=1
+ui_finish 0
 
 cat <<EOF
 
 n8code host is ready.
 
-  Server:  ${LABEL} (${HOST_NAME} / ${HOST_IP})
-  Incus:   ${INCUS_VERSION:-see incus version}
-  Core:    ${IMAGE_FINGERPRINT:-see ${CORE_ROOT}/current}
+  Server:   ${LABEL} (${HOST_NAME} / ${HOST_IP})
+  Docker:   ${DOCKER_VERSION:-see docker --version}
+  Features: ${FEATURES:-none}
+  Core:     ${IMAGE_FINGERPRINT:-see ${CORE_ROOT}/current}
 
 Open the n8code app or dashboard and the server will appear under Servers.
 Create a workspace from it, then open the desktop or workbench.

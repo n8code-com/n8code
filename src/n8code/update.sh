@@ -36,11 +36,189 @@ fail_update() {
   die "$message"
 }
 
+restore_point_event() {
+  local id="$1" created="$2"
+  if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
+    printf '%s\n' "$(jq -cn --arg id "$id" --arg createdAt "$created" \
+      '{event:"restore_point",id:$id,createdAt:$createdAt}')"
+  fi
+}
+
+RESTORE_POINT_ID=""
+RESTORE_POINT_CREATED_AT=""
+
+# Host-config restore points cover only n8code-owned host configuration.
+# User workspace containers, their volumes and project data are never
+# snapshotted, stopped or modified by an update.
+restore_managed_paths() {
+  local entry match pattern
+  local root="${N8CODE_HOST_ROOT:-}"
+  root="${root%/}"
+  for entry in \
+    etc/n8code \
+    etc/sudoers.d/n8code-update \
+    etc/sudoers.d/n8code-checkpoint-restore \
+    usr/local/bin/n8code \
+    usr/local/bin/n8code-checkpoint-restore \
+    etc/fail2ban/jail.d/n8code-sshd.local \
+    etc/sysctl.d/99-n8code-incus.conf \
+    etc/systemd/system/docker.service.d/n8code-binder.conf \
+    etc/modules-load.d/n8code-binder.conf \
+    etc/modprobe.d/n8code-binder.conf \
+    etc/tmpfiles.d/n8code-binderfs.conf \
+    etc/docker/daemon.json \
+    etc/criu/runc.conf \
+    etc/apt/sources.list.d/docker.list \
+    etc/apt/sources.list.d/zabbly-incus-stable.list \
+    etc/apt/keyrings/docker.asc \
+    etc/apt/keyrings/zabbly.gpg; do
+    [ -e "${root}/$entry" ] || [ -L "${root}/$entry" ] || continue
+    printf '%s\n' "$entry"
+  done
+  for pattern in \
+    "etc/systemd/system/n8code-*.service" \
+    "etc/systemd/system/*.wants/n8code-*.service" \
+    "etc/apt/sources.list.d/*criu*" \
+    "etc/apt/keyrings/*criu*" \
+    "usr/share/keyrings/*criu*"; do
+    for match in "${root}"/$pattern; do
+      [ -e "$match" ] || [ -L "$match" ] || continue
+      printf '%s\n' "${match#"${root}/"}"
+    done
+  done
+}
+
+save_restore_point() {
+  local points_dir="${N8CODE_RESTORE_ROOT:-$WORK_DIR/restore-points}"
+  install -d -m 0700 "$points_dir" || fail_update "Could not create the host restore point directory"
+  RESTORE_POINT_CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  local id tmp
+  id="$(date -u +%Y%m%dT%H%M%SZ)"
+  [ -e "$points_dir/$id" ] && id="${id}-$$"
+  tmp="$(mktemp -d "$points_dir/.restore-point.XXXXXX")" \
+    || fail_update "Could not create a host restore point"
+  chmod 0700 "$tmp"
+  local -a paths=()
+  mapfile -t paths < <(restore_managed_paths | LC_ALL=C sort -u)
+  if [ "${#paths[@]}" -gt 0 ]; then
+    local tar_root="${N8CODE_HOST_ROOT:-/}"
+    tar_root="${tar_root%/}"
+    [ -n "$tar_root" ] || tar_root="/"
+    printf '%s\n' "${paths[@]}" >"$tmp/paths.txt"
+    if ! tar -czf "$tmp/host-config.tar.gz" -C "$tar_root" "${paths[@]}"; then
+      rm -rf "$tmp"
+      fail_update "Could not archive the host configuration for the restore point"
+    fi
+  else
+    : >"$tmp/paths.txt"
+  fi
+  local current_target previous_target
+  current_target="$(readlink "$CORE_ROOT/current" 2>/dev/null || true)"
+  previous_target="$(readlink "$CORE_ROOT/previous" 2>/dev/null || true)"
+  if ! jq -cn \
+    --arg id "$id" \
+    --arg createdAt "$RESTORE_POINT_CREATED_AT" \
+    --arg release "$current_target" \
+    --arg previousRelease "$previous_target" \
+    '{id:$id,createdAt:$createdAt,release:$release,previousRelease:$previousRelease}' \
+    >"$tmp/meta.json"; then
+    rm -rf "$tmp"
+    fail_update "Could not write the restore point metadata"
+  fi
+  chmod 0600 "$tmp"/* 2>/dev/null || true
+  if ! mv "$tmp" "$points_dir/$id"; then
+    rm -rf "$tmp"
+    fail_update "Could not store the host restore point"
+  fi
+  RESTORE_POINT_ID="$id"
+  local old
+  while IFS= read -r old; do
+    [ -n "$old" ] || continue
+    rm -rf "$points_dir/$old"
+  done < <(ls -1 "$points_dir" 2>/dev/null | grep -v '^\.' | LC_ALL=C sort -r | tail -n +4)
+  log "Host restore point saved: ${points_dir}/${id}"
+}
+
+latest_restore_point() {
+  local points_dir="${N8CODE_RESTORE_ROOT:-$WORK_DIR/restore-points}"
+  [ -d "$points_dir" ] || return 0
+  ls -1 "$points_dir" 2>/dev/null | grep -v '^\.' | LC_ALL=C sort -r | head -1 || true
+}
+
+restore_host_config() {
+  local id point archive
+  id="$(latest_restore_point)"
+  if [ -z "$id" ]; then
+    log "No host restore point found; restoring the core release only"
+    return 0
+  fi
+  point="${N8CODE_RESTORE_ROOT:-$WORK_DIR/restore-points}/$id"
+  archive="$point/host-config.tar.gz"
+  if [ ! -d "$point" ] || [ ! -f "$point/paths.txt" ] || [ ! -f "$archive" ]; then
+    log "Restore point ${id} is incomplete; restoring the core release only"
+    return 0
+  fi
+  local current_list snapshot_list
+  current_list="$(mktemp)"
+  snapshot_list="$(mktemp)"
+  restore_managed_paths | LC_ALL=C sort -u >"$current_list"
+  LC_ALL=C sort -u "$point/paths.txt" >"$snapshot_list"
+  local root="${N8CODE_HOST_ROOT:-}"
+  root="${root%/}"
+  local tar_root="${root:-/}"
+  local path
+  # Remove managed host files created after the snapshot and replace /etc/n8code
+  # so files added by the newer release do not survive the rollback.
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    if [ "$path" = "etc/n8code" ]; then
+      rm -rf "${root}/$path"
+    else
+      rm -f "${root}/$path"
+    fi
+  done < <(comm -23 "$current_list" "$snapshot_list")
+  if grep -qx 'etc/n8code' "$snapshot_list"; then
+    rm -rf "${root}/etc/n8code"
+  fi
+  # Restore everything except the running CLI. The CLI is replaced atomically
+  # so bash keeps reading the old inode while this rollback is still running.
+  if ! tar -xzf "$archive" -C "$tar_root" --numeric-owner -p --exclude='usr/local/bin/n8code'; then
+    rm -f "$current_list" "$snapshot_list"
+    fail_update "Could not restore host configuration from restore point ${id}"
+  fi
+  if grep -qx 'usr/local/bin/n8code' "$snapshot_list"; then
+    local cli_tmp
+    cli_tmp="$(mktemp "${root}/usr/local/bin/.n8code-restore.XXXXXX")"
+    if tar -xzf "$archive" -O 'usr/local/bin/n8code' >"$cli_tmp"; then
+      chmod 0755 "$cli_tmp"
+      mv -f "$cli_tmp" "${root}/usr/local/bin/n8code"
+    else
+      rm -f "$cli_tmp"
+      rm -f "$current_list" "$snapshot_list"
+      fail_update "Could not restore the n8code CLI from restore point ${id}"
+    fi
+  fi
+  rm -f "$current_list" "$snapshot_list"
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  log "Host configuration restored from restore point ${id}"
+}
+
 # Migrate a pre-release layout where the engine checkout lived directly at
 # /opt/n8code/core. The stable core directory inode (mounted by running
 # workspaces) must stay intact; only its contents move under releases/.
 ensure_core_layout() {
   install -d -m 0755 "$CORE_ROOT" "$CORE_ROOT/releases" "$CORE_ROOT/toolchains"
+  # Releases staged before the mktemp mode fix can still be 0700, and
+  # workspaces read helpers through `current`. Repair every release directory
+  # (including `previous`, used by rollback) before anything is activated.
+  local release
+  for release in "$CORE_ROOT"/releases/*; do
+    if [ -d "$release" ] && [ ! -L "$release" ]; then
+      chmod 0755 "$release" 2>/dev/null || true
+    fi
+  done
   if [ ! -L "$CORE_ROOT/current" ] && [ -d "$CORE_ROOT/.git" ]; then
     log "Migrating legacy core checkout into staged releases layout"
     local legacy_rel="releases/legacy-$(date -u +%Y%m%d%H%M%S)"
@@ -100,8 +278,12 @@ fetch_engine() {
   for required in \
     n8code install-host.sh \
     scripts/n8code-core-setup.sh scripts/n8code-shared-containers.sh \
+    scripts/n8code-sites.sh scripts/n8code-ui.sh \
+    scripts/docker-host-setup.sh \
     scripts/n8code-android.sh scripts/n8code-android-binder.sh \
-    scripts/workspace-bundles.sh workspace/dev/Dockerfile; do
+    scripts/n8code-mirrors.sh \
+    scripts/workspace-bundles.sh workspace/dev/Dockerfile \
+    workspace/site/Dockerfile; do
     if [ ! -f "$staging/$required" ]; then
       rm -rf "$staging"
       die "Engine release validation failed: missing ${required}"
@@ -112,8 +294,13 @@ fetch_engine() {
   if ! bash -n "$staging/n8code" >/dev/null 2>&1 \
     || ! bash -n "$staging/install-host.sh" >/dev/null 2>&1 \
     || ! bash -n "$staging/scripts/n8code-core-setup.sh" >/dev/null 2>&1 \
+    || ! bash -n "$staging/scripts/n8code-shared-containers.sh" >/dev/null 2>&1 \
+    || ! bash -n "$staging/scripts/n8code-sites.sh" >/dev/null 2>&1 \
+    || ! bash -n "$staging/scripts/n8code-ui.sh" >/dev/null 2>&1 \
+    || ! bash -n "$staging/scripts/docker-host-setup.sh" >/dev/null 2>&1 \
     || ! bash -n "$staging/scripts/n8code-android.sh" >/dev/null 2>&1 \
-    || ! bash -n "$staging/scripts/n8code-android-binder.sh" >/dev/null 2>&1; then
+    || ! bash -n "$staging/scripts/n8code-android-binder.sh" >/dev/null 2>&1 \
+    || ! bash -n "$staging/scripts/n8code-mirrors.sh" >/dev/null 2>&1; then
     rm -rf "$staging"
     die "Engine release validation failed: shell syntax error"
   fi
@@ -139,12 +326,14 @@ fetch_engine() {
 }
 
 run_update() {
-  local rollback=0 scope=""
+  local rollback=0 scope="" features_arg=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --rollback) rollback=1; shift ;;
       --scope) scope="${2:-}"; shift 2 ;;
       --scope=*) scope="${1#*=}"; shift ;;
+      --features) features_arg="${2:-}"; shift 2 ;;
+      --features=*) features_arg="${1#*=}"; shift ;;
       --host-only) scope="host"; shift ;;
       --all) scope="all"; shift ;;
       *) shift ;;
@@ -152,12 +341,14 @@ run_update() {
   done
   local host_env
   host_env="$(find_host_env)"
+  local saved_features=""
   if [ -f "$host_env" ]; then
+    saved_features="$(grep -E '^N8CODE_FEATURES=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
     # shellcheck disable=SC1090
     . "$host_env"
   fi
-  local image_name="${N8CODE_IMAGE:-n8code}"
-  local profile_name="${N8CODE_PROFILE:-n8code-ws}"
+  local features="$features_arg"
+  [ -n "$features" ] || features="${N8CODE_FEATURES:-$saved_features}"
   local ssh_user="${N8CODE_SSH_USER:-${SUDO_USER:-n8code}}"
   local control_plane="${N8CODE_CONTROL_PLANE:-$CONTROL_PLANE}"
   control_plane="${control_plane%/}"
@@ -178,6 +369,7 @@ run_update() {
     cur_target="$(readlink "$CORE_ROOT/current" 2>/dev/null || true)"
     [ -n "$prev_target" ] || die "No previous core release to roll back to"
     [ -d "$CORE_ROOT/$prev_target" ] || die "Previous core release directory is missing: $prev_target"
+    restore_host_config
     tmp="$CORE_ROOT/.current.$$"
     ln -s "$prev_target" "$tmp"
     mv -Tf "$tmp" "$CORE_ROOT/current"
@@ -192,6 +384,9 @@ run_update() {
   fi
 
   stage_event check "Starting the host update"
+  stage_event restore-point "Saving host restore point"
+  save_restore_point
+  restore_point_event "$RESTORE_POINT_ID" "$RESTORE_POINT_CREATED_AT"
   stage_event runtime "Fetching the public engine"
   fetch_engine
   local version="$ENGINE_VERSION"
@@ -216,19 +411,20 @@ run_update() {
     --ssh-pubkey-file "$key_file"
     --ssh-user "$ssh_user"
     --engine-dir "$STAGED_RELEASE_DIR"
-    --image-name "$image_name"
-    --profile "$profile_name"
     --image-version "$version"
     --image-fingerprint "$fingerprint"
     --control-plane "$control_plane"
-    --no-image
   )
+  if [ -n "$features" ]; then
+    installer_args+=(--features "$features")
+  fi
   bash "$installer_path" "${installer_args[@]}" || fail_update "Host installer failed"
 
   # Atomic activation: existing workspaces already mount /opt/n8code/core
   # read-only and resolve helper paths through current/...
-  stage_event build "Activating core release ${STAGED_RELEASE_ID}"
+  stage_event activate "Activating core release ${STAGED_RELEASE_ID}"
   activate_staged_release
+  stage_event finalize "Verifying the updated host"
 
   if [ "$docker_runtime" = "1" ]; then
     progress_event done 100 0 0 0 0

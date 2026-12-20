@@ -79,14 +79,11 @@ build install-host.sh \
   src/install-host/preamble.sh \
   src/install-host/distro.sh \
   src/install-host/packages.sh \
-  src/install-host/pool.sh \
-  src/install-host/profile.sh \
-  src/install-host/image.sh \
-  src/install-host/site.sh \
   src/install-host/host-user.sh
 
 build n8code \
   src/n8code/preamble.sh \
+  src/n8code/tui.sh \
   src/n8code/update.sh \
   src/n8code/uninstall.sh \
   src/n8code/enable-updates.sh \
@@ -130,6 +127,14 @@ build workspace/agent/n8code-history.mjs \
   src/n8code-history/commands.mjs \
   src/n8code-history/watch.mjs \
   src/n8code-history/main.mjs
+
+build workspace/agent/n8code-events.mjs \
+  src/n8code-events/header.mjs \
+  src/n8code-events/util.mjs \
+  src/n8code-events/watcher.mjs \
+  src/n8code-events/metrics.mjs \
+  src/n8code-events/server.mjs \
+  src/n8code-events/main.mjs
 
 if [ "$CHECK" = "1" ]; then
   echo "engine artifacts are up to date"

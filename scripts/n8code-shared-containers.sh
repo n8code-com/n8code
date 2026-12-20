@@ -1,25 +1,39 @@
 #!/usr/bin/env bash
-# Build/refresh n8code's shared core containers on a Docker workspace host.
+# Build/refresh the selected shared n8code core containers on a Docker host.
 #
-# These are server-level n8code core containers, owned by server create/update
-# (`n8code install` / `sudo n8code update`), not by workspace creation:
-#   - n8code-display: always-on desktop (XFCE + KasmVNC)
-#   - n8code-android: shared Redroid device + viewer/controller (replaces the
-#     old AVD emulator container; see scripts/n8code-android.sh)
+# Features are chosen per server and passed in N8CODE_FEATURES:
+#   display  n8code-display (always-on XFCE + KasmVNC desktop)
+#   android  n8code-android-device + n8code-android (Redroid + viewer)
+#   sites    n8code/site image + n8code-edge (Docker edge router)
 #
-# Workspace containers n8code-ws-* never build or create these; they only
-# consume the display X11 socket and Android network. Updating this script's
-# target images may briefly recreate the shared containers, while user
-# workspaces keep running untouched.
+# These are server-level containers owned by server create/update
+# (`n8code install` / `sudo n8code update`), not by workspace creation. User
+# workspace containers n8code-ws-* are never touched. Disabled features have
+# their shared container removed (volumes are kept).
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "$SCRIPT_DIR/n8code-ui.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/n8code-ui.sh"
+fi
 
 log() { printf '[n8code-shared] %s\n' "$*" >&2; }
 
 ENGINE_DIR="${N8CODE_ENGINE_DIR:-/opt/n8code/core/current}"
+MIRROR_HELPER="${ENGINE_DIR}/scripts/n8code-mirrors.sh"
 DISPLAY_IMAGE="${N8CODE_DISPLAY_IMAGE:-n8code/display:latest}"
 # Keep in sync with DISPLAY_CONFIG_VERSION in
 # apps/api/src/providers/platform-docker-commands.ts.
 DISPLAY_CONFIG_VERSION="${N8CODE_DISPLAY_CONFIG_VERSION:-2}"
+FEATURES="${N8CODE_FEATURES:-}"
+
+feature_enabled() {
+  case ",${FEATURES}," in
+    *",$1,"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
 if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
   log "Docker runtime is not available; skipping shared core containers"
@@ -36,8 +50,6 @@ fingerprint_dir() {
         printf '%s\n' "$f"
         first=0
       else
-        # Match Node's files.map(f => `${name}\n${content}`).join("\n"):
-        # a separator newline between entries, no trailing extra newline.
         printf '\n%s\n' "$f"
       fi
       cat "$f"
@@ -45,17 +57,13 @@ fingerprint_dir() {
   ) | sha256sum | cut -c1-16
 }
 
-apt_mirror_url() {
-  local vendor=""
-  if [ -r /sys/class/dmi/id/sys_vendor ]; then
-    vendor="$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || true)"
+configured_apt_mirror() {
+  local mirror=""
+  if [ -f "$MIRROR_HELPER" ]; then
+    mirror="$(bash "$MIRROR_HELPER" get apt 2>/dev/null || true)"
   fi
-  case "$vendor" in
-    *Hetzner*|*hetzner*)
-      if curl -fsS --max-time 3 -o /dev/null "http://mirror.hetzner.com/ubuntu/packages/dists/noble/Release" 2>/dev/null; then
-        printf '%s' "http://mirror.hetzner.com/ubuntu/packages"
-      fi
-      ;;
+  case "$mirror" in
+    http://*|https://*) printf '%s' "$mirror" ;;
   esac
 }
 
@@ -72,15 +80,23 @@ ensure_image() {
   if [ "$current" = "$fp" ]; then
     return 0
   fi
-  mirror="$(apt_mirror_url)"
+  mirror="$(configured_apt_mirror)"
   if [ -n "$mirror" ]; then
     build_args=(--build-arg "APT_MIRROR=$mirror")
   fi
   log "building ${image} from ${subdir}"
-  if ! docker build "${build_args[@]}" --label "n8code.sources=${fp}" -t "$image" "$dir" >/tmp/n8code-shared-image-build.log 2>&1; then
-    tail -n 30 /tmp/n8code-shared-image-build.log >&2 || true
-    log "warning: image build failed for ${image}"
-    return 1
+  if declare -F n8code_quiet >/dev/null 2>&1; then
+    if ! n8code_quiet "Building ${image} image" docker build "${build_args[@]}" --label "n8code.sources=${fp}" -t "$image" "$dir"; then
+      tail -n 30 "${N8CODE_LOG_FILE:-/tmp/n8code-shared-image-build.log}" >&2 || true
+      log "warning: image build failed for ${image}"
+      return 1
+    fi
+  else
+    if ! docker build "${build_args[@]}" --label "n8code.sources=${fp}" -t "$image" "$dir" >/tmp/n8code-shared-image-build.log 2>&1; then
+      tail -n 30 /tmp/n8code-shared-image-build.log >&2 || true
+      log "warning: image build failed for ${image}"
+      return 1
+    fi
   fi
 }
 
@@ -92,6 +108,14 @@ container_current() {
   image_id="$(printf '%s' "$info" | cut -d' ' -f2)"
   [ "$label" = "$want_version" ] || return 1
   docker image inspect -f '{{.Id}}' "$image" 2>/dev/null | grep -qxF "$image_id"
+}
+
+remove_container() {
+  local name="$1"
+  if docker inspect "$name" >/dev/null 2>&1; then
+    log "removing disabled shared container ${name}"
+    docker rm -f "$name" >/dev/null 2>&1 || true
+  fi
 }
 
 ensure_display() {
@@ -129,9 +153,52 @@ ensure_android() {
     log "warning: binder/binderfs is not available on this host; skipping Redroid Android (run scripts/n8code-android-binder.sh as root)"
     return 1
   fi
-  N8CODE_ENGINE_DIR="$ENGINE_DIR" bash "$control" ensure
+  N8CODE_ENGINE_DIR="$ENGINE_DIR" N8CODE_UI_EVENTS="${N8CODE_UI_EVENTS:-}" N8CODE_LOG_FILE="${N8CODE_LOG_FILE:-}" \
+    bash "$control" ensure
 }
 
-ensure_display || log "warning: shared display container is unavailable"
-ensure_android || log "warning: shared Redroid Android container is unavailable"
-log "shared n8code containers ready"
+if feature_enabled display; then
+  if declare -F n8code_ui_detail >/dev/null 2>&1; then
+    n8code_ui_detail "Preparing shared desktop container"
+  fi
+  ensure_display || log "warning: shared display container is unavailable"
+else
+  remove_container n8code-display
+fi
+
+if feature_enabled android; then
+  if declare -F n8code_ui_detail >/dev/null 2>&1; then
+    n8code_ui_detail "Preparing shared Android container"
+  fi
+  ensure_android || log "warning: shared Redroid Android container is unavailable"
+else
+  remove_container n8code-android
+  remove_container n8code-android-device
+fi
+
+if feature_enabled sites; then
+  if declare -F n8code_ui_detail >/dev/null 2>&1; then
+    n8code_ui_detail "Preparing Sites runtime and edge router"
+  fi
+  sites_script="$ENGINE_DIR/scripts/n8code-sites.sh"
+  if [ -f "$sites_script" ]; then
+    N8CODE_ENGINE_DIR="$ENGINE_DIR" \
+      N8CODE_SITE_EDGE_PORT="${N8CODE_SITE_EDGE_PORT:-8090}" \
+      N8CODE_EDGE_MODE="${N8CODE_EDGE_MODE:-auto}" \
+      N8CODE_EDGE_CONTAINER="${N8CODE_EDGE_CONTAINER:-n8code-edge}" \
+      bash "$sites_script" ensure || log "warning: Sites runtime could not be prepared; check Docker"
+  else
+    log "warning: scripts/n8code-sites.sh is missing; Sites stays disabled"
+  fi
+else
+  sites_script="$ENGINE_DIR/scripts/n8code-sites.sh"
+  if [ -f "$sites_script" ]; then
+    N8CODE_ENGINE_DIR="$ENGINE_DIR" \
+      N8CODE_EDGE_CONTAINER="${N8CODE_EDGE_CONTAINER:-n8code-edge}" \
+      bash "$sites_script" disable || true
+  fi
+  remove_container n8code-edge
+  rm -f /etc/n8code/sites.env
+fi
+
+log "shared n8code features ready (${FEATURES:-none})"

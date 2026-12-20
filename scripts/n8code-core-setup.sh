@@ -12,6 +12,13 @@ set -euo pipefail
 
 log() { printf '[n8code-core] %s\n' "$*" >&2; }
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "$SCRIPT_DIR/n8code-ui.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/n8code-ui.sh"
+  n8code_ui_detail "Preparing core shared toolchains"
+fi
+
 CORE_DIR="${N8CODE_CORE_ROOT:-/opt/n8code/core}"
 umask 022
 

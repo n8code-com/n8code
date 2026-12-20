@@ -100,6 +100,7 @@ verify_image() {
   check "workspace profile helper" 'test -x /usr/local/bin/n8code-workspace-profile'
   check "android bake script" 'test -x /usr/local/bin/n8code-android-bake'
   check "history helper" 'test -x /usr/local/bin/n8code-history'
+  check "events helper" 'test -x /usr/local/bin/n8code-events && test -f /usr/local/bin/n8code-events.mjs'
   check "backup helper" 'test -x /usr/local/bin/n8code-backup'
   check "git credential helper" 'test -x /usr/local/bin/n8code-git-credential'
   # Desktop and Android are bundles, so the base image must NOT carry them.
@@ -231,6 +232,7 @@ log "Pushing the workspace runtime"
 
 push "$REPO_ROOT/scripts/workspace-inplace.sh" /tmp/workspace-inplace.sh
 push "$REPO_ROOT/workspace/agent/n8code-history.mjs" /tmp/n8code-history
+push "$REPO_ROOT/workspace/agent/n8code-events.mjs" /tmp/n8code-events.mjs
 push "$REPO_ROOT/workspace/backup/n8code-backup" /tmp/n8code-backup
 push "$REPO_ROOT/workspace/deploy/n8code-deploy" /tmp/n8code-deploy
 push "$REPO_ROOT/workspace/agent/agent.mjs" /tmp/n8code-agent
@@ -239,6 +241,8 @@ push "$REPO_ROOT/scripts/workspace-bundles.sh" /tmp/n8code-bundles
 push "$REPO_ROOT/workspace/config/n8code-git-credential" /tmp/n8code-git-credential
 
 inside install -m 0755 /tmp/n8code-history /usr/local/bin/n8code-history
+inside install -m 0755 /tmp/n8code-events.mjs /usr/local/bin/n8code-events.mjs
+inside bash -lc "printf '%s\\n' '#!/bin/sh' 'exec node /usr/local/bin/n8code-events.mjs \"\$@\"' > /usr/local/bin/n8code-events && chmod 0755 /usr/local/bin/n8code-events"
 inside install -m 0755 /tmp/n8code-backup /usr/local/bin/n8code-backup
 inside install -m 0755 /tmp/n8code-deploy /usr/local/bin/n8code-deploy
 inside install -m 0755 /tmp/n8code-agent /usr/local/bin/n8code-agent

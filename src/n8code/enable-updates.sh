@@ -33,6 +33,9 @@ run_enable_updates() {
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope host
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope image
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope host --features *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope image --features *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all --features *
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code reboot
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code uninstall --force --yes --detached
 EOF

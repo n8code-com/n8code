@@ -15,6 +15,12 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "$SCRIPT_DIR/n8code-ui.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/n8code-ui.sh"
+fi
+
 . /etc/os-release
 case "${ID:-}" in
   ubuntu|debian) ;;
@@ -25,6 +31,20 @@ case "${ID:-}" in
 esac
 
 HOST_USER="${N8CODE_SSH_USER:-n8code}"
+
+# Standalone runs (outside install-host) can warm the cached Ubuntu apt mirror
+# so later Docker builds use the fastest one. install-host already probed it.
+MIRROR_HELPER="$SCRIPT_DIR/n8code-mirrors.sh"
+if [ -f "$MIRROR_HELPER" ] && [ ! -f /etc/n8code/mirror.env ] && command -v curl >/dev/null 2>&1; then
+  bash "$MIRROR_HELPER" configure apt >/dev/null 2>&1 || true
+fi
+
+# The Docker workspace runtime shares the host swapfile; create it even when
+# Docker 27.x is already configured and the early-ready path below exits.
+SWAP_HELPER="$SCRIPT_DIR/swap-setup.sh"
+if [ -f "$SWAP_HELPER" ]; then
+  bash "$SWAP_HELPER" || echo "docker-host-setup: swap setup failed; continuing without new swap" >&2
+fi
 
 # `n8code update` re-runs install-host.sh, which calls this script. Never
 # restart dockerd (that stops user workspace containers because they use
@@ -54,8 +74,13 @@ if docker_runtime_ready; then
 fi
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y ca-certificates curl gnupg >/dev/null
+if declare -F n8code_apt_update >/dev/null 2>&1 && [ -n "${N8CODE_UI_EVENTS:-}" ]; then
+  n8code_apt_update "Refreshing package lists" || true
+  n8code_apt_install "Installing packages" ca-certificates curl gnupg || exit 1
+else
+  apt-get update -qq
+  apt-get install -y ca-certificates curl gnupg >/dev/null
+fi
 
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL "https://download.docker.com/linux/${ID}/gpg" -o /etc/apt/keyrings/docker.asc
@@ -86,15 +111,33 @@ if [ -z "$version" ]; then
   echo "docker-host-setup: no docker-ce 27.x available for ${ID} ${VERSION_ID}" >&2
   exit 1
 fi
-apt-get install -y "docker-ce=${version}" "docker-ce-cli=${version}" containerd.io >/dev/null
-
-if ! apt-get install -y criu >/dev/null 2>&1; then
-  apt-get install -y software-properties-common >/dev/null 2>&1 || true
-  add-apt-repository -y ppa:criu/ppa >/dev/null 2>&1 || true
-  apt-get update -qq
-  apt-get install -y criu
+if declare -F n8code_apt_install >/dev/null 2>&1 && [ -n "${N8CODE_UI_EVENTS:-}" ]; then
+  n8code_apt_install "Installing packages" "docker-ce=${version}" "docker-ce-cli=${version}" containerd.io || exit 1
+else
+  apt-get install -y "docker-ce=${version}" "docker-ce-cli=${version}" containerd.io >/dev/null
 fi
 
+if ! command -v criu >/dev/null 2>&1; then
+  if declare -F n8code_apt_install >/dev/null 2>&1 && [ -n "${N8CODE_UI_EVENTS:-}" ]; then
+    n8code_apt_install "Installing packages" criu || {
+      n8code_apt_install "Installing packages" software-properties-common || true
+      add-apt-repository -y ppa:criu/ppa >/dev/null 2>&1 || true
+      apt-get update -qq || true
+      n8code_apt_install "Installing packages" criu || exit 1
+    }
+  else
+    if ! apt-get install -y criu >/dev/null 2>&1; then
+      apt-get install -y software-properties-common >/dev/null 2>&1 || true
+      add-apt-repository -y ppa:criu/ppa >/dev/null 2>&1 || true
+      apt-get update -qq
+      apt-get install -y criu
+    fi
+  fi
+fi
+
+if declare -F n8code_ui_detail >/dev/null 2>&1; then
+  n8code_ui_detail "Configuring the Docker daemon"
+fi
 mkdir -p /etc/docker /etc/criu
 printf '%s\n' '{"experimental": true}' > /etc/docker/daemon.json
 echo unprivileged > /etc/criu/runc.conf
@@ -107,7 +150,7 @@ done
 docker info >/dev/null
 
 # The control-plane SSH user manages dockerd; nobody else gets the socket.
-if id "$HOST_USER" >/dev/null 2>&1; then
+if id -u "$HOST_USER" >/dev/null 2>&1; then
   usermod -aG docker "$HOST_USER"
 fi
 
