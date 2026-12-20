@@ -163,6 +163,7 @@ done
 CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.com}"
 
 [ "$(id -u)" -eq 0 ] || die "Run as root (sudo)."
+# shellcheck disable=SC1091
 . /etc/os-release
 
 # On an update without an explicit feature list, preserve what the host

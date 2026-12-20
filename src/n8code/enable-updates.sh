@@ -16,7 +16,7 @@ run_enable_updates() {
     fi
   fi
   user="${user:-${SUDO_USER:-n8code}}"
-  printf '%s' "$user" | grep -Eq '^[a-z_][a-z0-9_-]*$' \
+  [[ "$user" =~ ^[a-z_][a-z0-9_-]*$ ]] \
     || die "Invalid host user name: ${user}"
   id -u "$user" >/dev/null 2>&1 || die "The host user ${user} does not exist."
   install -d -m 0755 /etc/sudoers.d

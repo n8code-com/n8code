@@ -136,13 +136,13 @@ run_uninstall() {
 
   if command -v incus >/dev/null 2>&1; then
     for alias in "$image_name" "$site_image" "$legacy_image_name"; do
-      if incus image alias list --format csv | cut -d, -f1 | grep -qx "$alias"; then
+      if grep -qx "$alias" < <(incus image alias list --format csv | cut -d, -f1); then
         log "Deleting image ${alias}"
         incus image delete "$alias" >/dev/null 2>&1 || warn "Could not delete image ${alias}"
       fi
     done
     for profile in "$profile_name" "$site_profile" cloud9-ws; do
-      if incus profile list --format csv -c n | grep -qx "$profile"; then
+      if grep -qx "$profile" < <(incus profile list --format csv -c n); then
         log "Deleting profile ${profile}"
         incus profile delete "$profile" >/dev/null 2>&1 || warn "Could not delete profile ${profile}"
       fi
@@ -154,7 +154,7 @@ run_uninstall() {
       | while read -r volume; do
           [ -n "$volume" ] && incus storage volume delete "$pool_name" "$volume" >/dev/null 2>&1 || true
         done || true
-    if incus storage list --format csv -c n | grep -qx "$pool_name"; then
+    if grep -qx "$pool_name" < <(incus storage list --format csv -c n); then
       log "Deleting storage pool ${pool_name}"
       timeout 120 incus storage delete "$pool_name" >/dev/null 2>&1 \
         || warn "Could not delete storage pool ${pool_name}; it may still hold volumes"
@@ -207,7 +207,7 @@ run_uninstall() {
 
   # The host user name comes from host.env. It is only ever passed as an argv
   # value here, never interpolated into a shell script.
-  if ! printf '%s' "$ssh_user" | grep -Eq '^[a-z_][a-z0-9_-]*$'; then
+  if [[ ! "$ssh_user" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
     die "Refusing to remove an invalid host user name."
   fi
   if [ "$detached" = "1" ]; then

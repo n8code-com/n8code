@@ -29,7 +29,7 @@ pkg() { DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommend
 purge_packages() {
   local pkgs=() p
   for p in "$@"; do
-    if dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed"; then
+    if grep -q "install ok installed" <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)"; then
       pkgs+=("$p")
     fi
   done

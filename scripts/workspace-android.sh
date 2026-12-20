@@ -110,7 +110,7 @@ stop_pid() {
 }
 
 port_open() {
-  ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]$1$"
+  grep -qE "[:.]$1$" < <(ss -ltn 2>/dev/null | awk '{print $4}')
 }
 
 sdk_ready() {
@@ -640,7 +640,7 @@ cmd_install() {
 
   local output
   output="$("$ADB" -s "$serial" install -r -t "$apk" 2>&1)"
-  if ! printf '%s' "$output" | grep -q "Success"; then
+  if ! grep -q "Success" <<<"$output"; then
     printf '{"ok":false,"error":"install_failed","message":"%s"}\n' \
       "$(json_escape "$output")"
     exit 4
@@ -674,7 +674,7 @@ cmd_launch() {
   fi
   local output
   output="$("$ADB" -s "$serial" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 2>&1)"
-  if printf '%s' "$output" | grep -q "No activities found"; then
+  if grep -q "No activities found" <<<"$output"; then
     printf '{"ok":false,"error":"no_launcher","message":"%s"}\n' "$(json_escape "$output")"
     exit 4
   fi

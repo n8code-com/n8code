@@ -26,7 +26,6 @@ KEY_PATH="${PRIVATE_DIR}/enroll.pub"
 ENROLL_JSON="${PRIVATE_DIR}/enroll.json"
 COMPLETE_JSON="${PRIVATE_DIR}/complete.json"
 HOST_ENV="/etc/n8code/host.env"
-INSTALLER_URL="${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}"
 # The public repository is the source of truth: the host clones it and builds
 # the workspace image from its scripts.
 REPO_URL="${N8CODE_REPO_URL:-https://github.com/n8code-com/n8code}"
@@ -52,17 +51,17 @@ die() {
 # renders the same download bar as the host update. The enrollment token is the
 # credential; a failed ping never stops the install.
 report() {
-  local stage="$1" message="${2:-}" percent="${3:-0}" done="${4:-0}" total="${5:-0}"
+  local stage="$1" message="${2:-}" percent="${3:-0}" done_bytes="${4:-0}" total="${5:-0}"
   local speed="${6:-0}" eta="${7:-0}"
   [ -n "${TOKEN:-}" ] || return 0
   command -v jq >/dev/null 2>&1 || return 0
   local body
   body="$(jq -cn \
     --arg token "$TOKEN" --arg stage "$stage" --arg message "$message" \
-    --argjson percent "${percent:-0}" --argjson done "${done:-0}" \
+    --argjson percent "${percent:-0}" --argjson doneBytes "${done_bytes:-0}" \
     --argjson total "${total:-0}" --argjson speed "${speed:-0}" \
     --argjson eta "${eta:-0}" \
-    '{token:$token,stage:$stage,message:$message,percent:$percent,bytesDone:$done,bytesTotal:$total,speedBps:$speed,etaSeconds:$eta}')" \
+    '{token:$token,stage:$stage,message:$message,percent:$percent,bytesDone:$doneBytes,bytesTotal:$total,speedBps:$speed,etaSeconds:$eta}')" \
     || return 0
   curl -sS --max-time 8 -o /dev/null -X POST \
     "${CONTROL_PLANE%/}/api/fleet/enroll/progress" \

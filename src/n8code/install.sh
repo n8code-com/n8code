@@ -84,6 +84,7 @@ on_exit() {
 }
 trap on_exit EXIT
 
+# shellcheck disable=SC1091
 . /etc/os-release
 case "${ID:-}" in
   ubuntu|debian|linuxmint|pop|fedora|rhel|centos|almalinux|rocky|ol|arch|manjaro) ;;
@@ -270,7 +271,7 @@ if [ ! -x /usr/local/bin/n8code ]; then
 fi
 
 rm -f "$KEY_PATH" "$ENROLL_JSON" "$COMPLETE_JSON"
-report done "Server ready" 100
+report "done" "Server ready" 100
 ui_emit_step verify "Server ready" 100
 UI_FINISHED=1
 ui_finish 0

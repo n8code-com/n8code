@@ -107,7 +107,7 @@ container_current() {
   label="$(printf '%s' "$info" | cut -d' ' -f1)"
   image_id="$(printf '%s' "$info" | cut -d' ' -f2)"
   [ "$label" = "$want_version" ] || return 1
-  docker image inspect -f '{{.Id}}' "$image" 2>/dev/null | grep -qxF "$image_id"
+  grep -qxF "$image_id" < <(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null)
 }
 
 remove_container() {
@@ -121,7 +121,7 @@ remove_container() {
 ensure_display() {
   ensure_image "$DISPLAY_IMAGE" "workspace/display" || return 1
   if container_current n8code-display "$DISPLAY_IMAGE" "$DISPLAY_CONFIG_VERSION"; then
-    if ! docker inspect -f '{{.State.Running}}' n8code-display 2>/dev/null | grep -qx true; then
+    if ! grep -qx true < <(docker inspect -f '{{.State.Running}}' n8code-display 2>/dev/null); then
       docker start n8code-display >/dev/null
     fi
     return 0

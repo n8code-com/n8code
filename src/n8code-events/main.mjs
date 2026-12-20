@@ -115,7 +115,6 @@ async function main() {
     case "daemon":
     case "watch":
       return await commandServe()
-    case "help":
     default:
       return {
         ok: true,

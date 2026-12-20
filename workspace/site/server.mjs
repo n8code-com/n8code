@@ -230,7 +230,7 @@ function applyHeaders(res) {
   for (const [key, value] of Object.entries(config.headers || {})) res.setHeader(key, value)
 }
 
-function errorPage(status, title, detail) {
+function errorPage(title, detail) {
   return `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -245,7 +245,7 @@ h1{font-size:1.35rem;margin:0 0 .5rem}code{background:#e8eef7;padding:.15rem .35
 }
 
 function sendError(res, status, title, detail) {
-  const body = errorPage(status, title, detail)
+  const body = errorPage(title, detail)
   res.statusCode = status
   res.setHeader("Content-Type", "text/html; charset=utf-8")
   res.setHeader("Cache-Control", "no-store")
@@ -313,7 +313,7 @@ function cacheControl(pathname, index) {
 }
 
 function parseRange(header, size) {
-  if (!header || !header.startsWith("bytes=")) return null
+  if (!header?.startsWith("bytes=")) return null
   const value = header.slice("bytes=".length).split(",")[0].trim()
   const match = /^(\d*)-(\d*)$/.exec(value)
   if (!match) return null
@@ -372,7 +372,10 @@ async function serveFile(req, res, filePath, pathname, root = config.root, statu
     res.setHeader("Content-Range", `bytes ${range.start}-${range.end}/${stat.size}`)
     res.setHeader("Accept-Ranges", "bytes")
     res.setHeader("Content-Length", range.end - range.start + 1)
-    if (req.method === "HEAD") return res.end(), true
+    if (req.method === "HEAD") {
+      res.end()
+      return true
+    }
     pipeline(fs.createReadStream(realFile, range), res, () => undefined)
     return true
   }
@@ -396,7 +399,7 @@ async function handleStatic(req, res) {
   if (pathname === null) return sendError(res, 400, "Bad request", "The requested path is not valid.")
   const host = hostHeader(req)
   const root =
-    (config.previews && Object.prototype.hasOwnProperty.call(config.previews, host)
+    (config.previews && Object.hasOwn(config.previews, host)
       ? config.previews[host]
       : undefined) || config.root
   let candidate = path.resolve(root, `.${pathname}`)

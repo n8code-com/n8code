@@ -183,7 +183,7 @@ function readProcessMeta(pid, sample) {
     // The process may exit while sampling.
   }
   const cmdline = readText(`/proc/${pid}/cmdline`)
-  const command = cmdline && cmdline.trim()
+  const command = cmdline?.trim()
     ? cmdline.replace(/\0/g, " ").trim().slice(0, 240)
     : `[${sample.comm}]`
   return {

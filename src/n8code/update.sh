@@ -7,16 +7,16 @@ STAGED_RELEASE_ID=""
 STAGED_RELEASE_DIR=""
 
 progress_event() {
-  local stage="$1" percent="$2" done="${3:-0}" total="${4:-0}" speed="${5:-0}" eta="${6:-0}"
+  local stage="$1" percent="$2" done_bytes="${3:-0}" total="${4:-0}" speed="${5:-0}" eta="${6:-0}"
   if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
     printf '%s\n' "$(jq -cn \
       --arg stage "$stage" \
       --argjson percent "$percent" \
-      --argjson done "$done" \
+      --argjson doneBytes "$done_bytes" \
       --argjson total "$total" \
       --argjson speed "$speed" \
       --argjson eta "$eta" \
-      '{event:"progress",stage:$stage,percent:$percent,bytesDone:$done,bytesTotal:$total,speedBps:$speed,etaSeconds:$eta}')"
+      '{event:"progress",stage:$stage,percent:$percent,bytesDone:$doneBytes,bytesTotal:$total,speedBps:$speed,etaSeconds:$eta}')"
   fi
 }
 
@@ -134,15 +134,15 @@ save_restore_point() {
   local old
   while IFS= read -r old; do
     [ -n "$old" ] || continue
-    rm -rf "$points_dir/$old"
-  done < <(ls -1 "$points_dir" 2>/dev/null | grep -v '^\.' | LC_ALL=C sort -r | tail -n +4)
+    rm -rf "${points_dir:?}/${old:?}"
+  done < <(find "$points_dir" -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%f\n' 2>/dev/null | LC_ALL=C sort -r | tail -n +4)
   log "Host restore point saved: ${points_dir}/${id}"
 }
 
 latest_restore_point() {
   local points_dir="${N8CODE_RESTORE_ROOT:-$WORK_DIR/restore-points}"
   [ -d "$points_dir" ] || return 0
-  ls -1 "$points_dir" 2>/dev/null | grep -v '^\.' | LC_ALL=C sort -r | head -1 || true
+  find "$points_dir" -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%f\n' 2>/dev/null | LC_ALL=C sort -r | head -1 || true
 }
 
 restore_host_config() {
@@ -166,19 +166,29 @@ restore_host_config() {
   local root="${N8CODE_HOST_ROOT:-}"
   root="${root%/}"
   local tar_root="${root:-/}"
-  local path
+  local path remove_path etc_n8code
+  if [ -n "$root" ]; then
+    etc_n8code="$root/etc/n8code"
+  else
+    etc_n8code="/etc/n8code"
+  fi
   # Remove managed host files created after the snapshot and replace /etc/n8code
   # so files added by the newer release do not survive the rollback.
   while IFS= read -r path; do
     [ -n "$path" ] || continue
-    if [ "$path" = "etc/n8code" ]; then
-      rm -rf "${root}/$path"
+    if [ -n "$root" ]; then
+      remove_path="$root/$path"
     else
-      rm -f "${root}/$path"
+      remove_path="/$path"
+    fi
+    if [ "$path" = "etc/n8code" ]; then
+      rm -rf -- "$remove_path"
+    else
+      rm -f -- "$remove_path"
     fi
   done < <(comm -23 "$current_list" "$snapshot_list")
   if grep -qx 'etc/n8code' "$snapshot_list"; then
-    rm -rf "${root}/etc/n8code"
+    rm -rf -- "$etc_n8code"
   fi
   # Restore everything except the running CLI. The CLI is replaced atomically
   # so bash keeps reading the old inode while this rollback is still running.
@@ -221,7 +231,8 @@ ensure_core_layout() {
   done
   if [ ! -L "$CORE_ROOT/current" ] && [ -d "$CORE_ROOT/.git" ]; then
     log "Migrating legacy core checkout into staged releases layout"
-    local legacy_rel="releases/legacy-$(date -u +%Y%m%d%H%M%S)"
+    local legacy_rel
+    legacy_rel="releases/legacy-$(date -u +%Y%m%d%H%M%S)"
     install -d -m 0755 "$CORE_ROOT/$legacy_rel"
     local entry base
     for entry in "$CORE_ROOT"/* "$CORE_ROOT"/.[!.]* "$CORE_ROOT"/..?*; do
@@ -270,7 +281,6 @@ fetch_engine() {
     die "Could not clone ${REPO_URL}"
   fi
   ENGINE_VERSION="$(jq -r '.version // empty' "$staging/version.json" 2>/dev/null || true)"
-  IMAGE_VERSION_REPO="$(jq -r '.image // empty' "$staging/version.json" 2>/dev/null || true)"
   [ -n "$ENGINE_VERSION" ] || ENGINE_VERSION="$(git -C "$staging" rev-parse --short HEAD 2>/dev/null || true)"
   [ -n "$ENGINE_VERSION" ] || ENGINE_VERSION="unknown"
 
@@ -326,16 +336,18 @@ fetch_engine() {
 }
 
 run_update() {
-  local rollback=0 scope="" features_arg=""
+  # --scope and the legacy --host-only/--all flags are accepted for sudoers
+  # compatibility; Docker hosts always run the same full in-place core update.
+  local rollback=0 _scope="" features_arg=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --rollback) rollback=1; shift ;;
-      --scope) scope="${2:-}"; shift 2 ;;
-      --scope=*) scope="${1#*=}"; shift ;;
+      --scope) _scope="${2:-}"; shift 2 ;;
+      --scope=*) _scope="${1#*=}"; shift ;;
       --features) features_arg="${2:-}"; shift 2 ;;
       --features=*) features_arg="${1#*=}"; shift ;;
-      --host-only) scope="host"; shift ;;
-      --all) scope="all"; shift ;;
+      --host-only) _scope="host"; shift ;;
+      --all) _scope="all"; shift ;;
       *) shift ;;
     esac
   done
@@ -427,7 +439,7 @@ run_update() {
   stage_event finalize "Verifying the updated host"
 
   if [ "$docker_runtime" = "1" ]; then
-    progress_event done 100 0 0 0 0
+    progress_event "done" 100 0 0 0 0
     if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
       printf '%s\n' "$(jq -cn --arg version "$version" \
         '{event:"done",version:$version,restartRequired:false}')"
@@ -436,7 +448,7 @@ run_update() {
     return 0
   fi
 
-  progress_event done 100 0 0 0 0
+  progress_event "done" 100 0 0 0 0
   if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
     printf '%s\n' "$(jq -cn --arg version "$version" \
       --argjson restart "$([ "$image_changed" = "1" ] && echo true || echo false)" \

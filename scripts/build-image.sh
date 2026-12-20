@@ -22,7 +22,6 @@ set -euo pipefail
 BUILD_NAME="${N8CODE_BUILD_NAME:-n8code-build}"
 ALIAS="${N8CODE_IMAGE_ALIAS:-n8code}"
 PROFILE="${N8CODE_BUILD_PROFILE:-n8code-ws}"
-POOL="${N8CODE_POOL:-fast}"
 # Use `-` (not `:-`): an explicitly empty N8CODE_EXPORT_PATH means "do not
 # export". Host installs and `n8code update` pass empty and only need the
 # Incus alias, so no 4 GB tarball is written.
@@ -83,7 +82,9 @@ verify_image() {
   }
   log "Verifying the image"
   # libc must be a real file: the 2026.12.09 image shipped it as 0 bytes.
+  # shellcheck disable=SC2016 # the check command is evaluated inside the container.
   check "libc is intact" 'test "$(stat -c%s /usr/lib/x86_64-linux-gnu/libc.so.6)" -gt 1000000'
+  # shellcheck disable=SC2016 # the check command is evaluated inside the container.
   check "dpkg database is populated" 'test "$(ls /var/lib/dpkg/info | wc -l)" -gt 200'
   check "libc is loadable" 'ldd /bin/bash'
   check "node matches ${PIN_NODE}" "node -v | grep -qx 'v${PIN_NODE}'"

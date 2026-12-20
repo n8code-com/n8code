@@ -19,7 +19,7 @@ set -uo pipefail
 CACHE_FILE="${N8CODE_APT_MIRROR_CACHE:-/etc/n8code/mirror.env}"
 # The engine Dockerfiles build FROM ubuntu:24.04 (noble), even on Ubuntu 26.04
 # hosts, so every candidate must serve these suites as well as the host's.
-DOCKER_BASE_SUITES="noble noble-updates noble-security noble-backports"
+DOCKER_BASE_SUITES=(noble noble-updates noble-security noble-backports)
 
 log() { printf '[n8code-mirror] %s\n' "$*" >&2; }
 
@@ -110,7 +110,7 @@ collect_ubuntu_suites() {
     while IFS= read -r line; do
       case "$line" in
         *"["*) continue ;;
-        deb\ http*|deb-src\ http*|deb\ https*|deb-src\ https*) ;;
+        deb\ http://*|deb-src\ http://*|deb\ https://*|deb-src\ https://*) ;;
         *) continue ;;
       esac
       suite="$(printf '%s\n' "$line" | awk '{print $3}')"
@@ -124,7 +124,7 @@ collect_ubuntu_suites() {
 
 required_suites() {
   local suite
-  printf '%s\n' $DOCKER_BASE_SUITES
+  printf '%s\n' "${DOCKER_BASE_SUITES[@]}"
   if host_is_ubuntu; then
     while IFS= read -r suite; do
       [ -n "$suite" ] && printf '%s\n' "$suite"
@@ -306,7 +306,7 @@ cmd_configure() {
 
   suite_list="$(required_suites | awk '!seen[$0]++')"
   if [ -z "$suite_list" ]; then
-    suite_list="$(printf '%s\n' $DOCKER_BASE_SUITES)"
+    suite_list="$(printf '%s\n' "${DOCKER_BASE_SUITES[@]}")"
   fi
 
   if ! command -v curl >/dev/null 2>&1; then

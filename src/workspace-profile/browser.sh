@@ -26,7 +26,8 @@ firefox_is_mozilla_deb() {
 backup_snap_firefox_data() {
   [ -d /home/dev/snap/firefox ] || return 0
   local backup_dir=/home/dev/.n8code/backups
-  local backup="$backup_dir/firefox-snap-$(date +%Y%m%d-%H%M%S).tar.gz"
+  local backup
+  backup="$backup_dir/firefox-snap-$(date +%Y%m%d-%H%M%S).tar.gz"
   install -d -m 0700 -o dev -g dev "$backup_dir" 2>/dev/null || return 0
   tar -C /home/dev/snap -czf "$backup" firefox 2>/dev/null || true
   chown dev:dev "$backup" 2>/dev/null || true

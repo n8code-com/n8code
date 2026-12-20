@@ -19,8 +19,17 @@ bundle_build() {
 }
 
 # --- mise-managed language runtimes ---------------------------------------
-# ensure_mise, ensure_uv and version_matches come from
-# src/shared/workspace-helpers.sh (included by scripts/build-standalone.sh).
+# ensure_mise and ensure_uv come from src/shared/workspace-helpers.sh
+# (included by scripts/build-standalone.sh).
+
+version_matches() {
+  local current="$1" wanted="$2"
+  [ -n "$current" ] || return 1
+  case "$current" in
+    "$wanted" | "$wanted".*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
 mise_current() {
   runuser -u dev -- env HOME=/home/dev TOOL="$1" SHELL=/bin/bash bash -lc \

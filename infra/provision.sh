@@ -239,7 +239,7 @@ if [ -f /usr/share/applications/xfce4-terminal.desktop ]; then
   sed -i '0,/^Exec=.*/s||Exec=/usr/local/bin/n8code-desktop-terminal %F|' \
     /usr/share/applications/xfce4-terminal.desktop
   if grep -q '^\[Desktop Action preferences\]' /usr/share/applications/xfce4-terminal.desktop && \
-    sed -n '/^\[Desktop Action preferences\]/,/^\[/p' /usr/share/applications/xfce4-terminal.desktop | grep -q '^Exec=/usr/local/bin/n8code-desktop-terminal'; then
+    grep -q '^Exec=/usr/local/bin/n8code-desktop-terminal' < <(sed -n '/^\[Desktop Action preferences\]/,/^\[/p' /usr/share/applications/xfce4-terminal.desktop); then
     # Repair the first revision, which replaced every Exec= line.
     sed -i '/^\[Desktop Action preferences\]/,/^\[/ s|^Exec=.*|Exec=xfce4-terminal --preferences|' \
       /usr/share/applications/xfce4-terminal.desktop

@@ -29,7 +29,7 @@ pkg() { DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommend
 purge_packages() {
   local pkgs=() p
   for p in "$@"; do
-    if dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed"; then
+    if grep -q "install ok installed" <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)"; then
       pkgs+=("$p")
     fi
   done
@@ -80,15 +80,6 @@ unmark_installed() { update_state unmark "$1"; }
 # workspace-bundles.sh by scripts/build-standalone.sh).
 # ---------------------------------------------------------------------------
 
-version_matches() {
-  local current="$1" wanted="$2"
-  [ -n "$current" ] || return 1
-  case "$current" in
-    "$wanted" | "$wanted".*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
 ensure_mise() {
   if [ -x /home/dev/.local/bin/mise ]; then
     return 0
@@ -120,10 +111,6 @@ apt_update_once() {
   N8CODE_APT_UPDATED=1
   return 0
 }
-
-apt_install_quiet() {
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@" >/dev/null 2>&1
-}
 bundle_git() {
   if have git && have jq && have rg && have tmux && have ssh; then
     mark_installed git
@@ -145,8 +132,17 @@ bundle_build() {
 }
 
 # --- mise-managed language runtimes ---------------------------------------
-# ensure_mise, ensure_uv and version_matches come from
-# src/shared/workspace-helpers.sh (included by scripts/build-standalone.sh).
+# ensure_mise and ensure_uv come from src/shared/workspace-helpers.sh
+# (included by scripts/build-standalone.sh).
+
+version_matches() {
+  local current="$1" wanted="$2"
+  [ -n "$current" ] || return 1
+  case "$current" in
+    "$wanted" | "$wanted".*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
 mise_current() {
   runuser -u dev -- env HOME=/home/dev TOOL="$1" SHELL=/bin/bash bash -lc \
@@ -324,6 +320,7 @@ bundle_php() {
       rm -f "$installer"
       return 1
     fi
+    # shellcheck disable=SC2016 # $argv is a PHP variable, not shell expansion.
     actual="$(php -r 'echo hash_file("sha384", $argv[1]);' -- "$installer" 2>/dev/null || true)"
     if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
       log "Composer installer checksum verification failed"

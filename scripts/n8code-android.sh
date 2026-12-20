@@ -73,7 +73,7 @@ fingerprint_dir() {
 }
 
 container_running() {
-  docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null | grep -qx true
+  grep -qx true < <(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)
 }
 
 ensure_network() {
@@ -125,8 +125,7 @@ viewer_env_value() {
 }
 
 wait_viewer_http() {
-  local attempt
-  for attempt in $(seq 1 90); do
+  for _ in $(seq 1 90); do
     if curl -sf -m 1 -o /dev/null "http://127.0.0.1:${VIEWER_PORT}/"; then
       return 0
     fi
@@ -397,10 +396,10 @@ cmd_rotate() {
   esac
   width="${size%x*}"
   height="${size#*x}"
-  valid_dimensions "$width" && valid_dimensions "$height" || {
+  if ! valid_dimensions "$width" || ! valid_dimensions "$height"; then
     log "unexpected current display size ${size}"
     return 1
-  }
+  fi
   valid_dimensions "$density" || density="$DEFAULT_DPI"
   apply_display "$height" "$width" "$density" || return 1
   printf 'display set to %sx%s@%s\n' "$height" "$width" "$density"

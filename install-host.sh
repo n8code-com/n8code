@@ -163,6 +163,7 @@ done
 CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.com}"
 
 [ "$(id -u)" -eq 0 ] || die "Run as root (sudo)."
+# shellcheck disable=SC1091
 . /etc/os-release
 
 # On an update without an explicit feature list, preserve what the host
@@ -320,7 +321,7 @@ fi
 if [ "$DISABLE_UFW" = "1" ]; then
   log "Disabling ufw by request (--disable-ufw)"
   systemctl disable --now ufw 2>/dev/null || true
-elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then
+elif command -v ufw >/dev/null 2>&1 && grep -q 'Status: active' <<<"$(ufw status 2>/dev/null)"; then
   warn "ufw is active. N8code does not change it; open the workspace container ports yourself or pass --disable-ufw."
 fi
 # ---------------------------------------------------------------------------
@@ -364,7 +365,6 @@ fi
 # ---------------------------------------------------------------------------
 # Docker workspace runtime (docker 27.x + CRIU on the host)
 # ---------------------------------------------------------------------------
-DOCKER_SETUP_RAN=0
 if [ "$DOCKER_RUNTIME" = "1" ]; then
   if declare -F n8code_ui_step >/dev/null 2>&1; then
     n8code_ui_step docker "Installing Docker 27.x + CRIU"
@@ -373,7 +373,6 @@ if [ "$DOCKER_RUNTIME" = "1" ]; then
   if [ -f "$DOCKER_SETUP" ]; then
     log "Installing the Docker workspace runtime (docker 27.x + CRIU)"
     N8CODE_SSH_USER="$SSH_USER" bash "$DOCKER_SETUP" || die "The Docker workspace runtime could not be installed"
-    DOCKER_SETUP_RAN=1
   else
     warn "scripts/docker-host-setup.sh not found in the engine; skipping the Docker runtime"
   fi

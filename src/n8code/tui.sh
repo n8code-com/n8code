@@ -59,13 +59,13 @@ ui_emit_step() {
 }
 
 ui_handle_event() {
-  local line="$1" kind a b c d
-  IFS='|' read -r kind a b c d <<<"$line"
+  local line="$1" kind a b c _
+  IFS='|' read -r kind a b c _ <<<"$line"
   case "$kind" in
     STEP)
       local idx=-1 i
       for i in "${!UI_STEP_IDS[@]}"; do
-        if [ "${UI_STEP_IDS[$i]}" = "$a" ]; then idx=$i; break; fi
+        if [ "${UI_STEP_IDS[i]}" = "$a" ]; then idx=$i; break; fi
       done
       if [ "$idx" -lt 0 ]; then
         idx="${#UI_STEP_IDS[@]}"
@@ -74,13 +74,13 @@ ui_handle_event() {
         UI_STEP_STATES+=("active")
         UI_STEP_PERCENTS+=("${c:-0}")
       else
-        UI_STEP_LABELS[$idx]="$b"
-        UI_STEP_STATES[$idx]="active"
-        UI_STEP_PERCENTS[$idx]="${c:-0}"
+        UI_STEP_LABELS[idx]="$b"
+        UI_STEP_STATES[idx]="active"
+        UI_STEP_PERCENTS[idx]="${c:-0}"
       fi
       for i in "${!UI_STEP_IDS[@]}"; do
-        if [ "$i" -lt "$idx" ] && [ "${UI_STEP_STATES[$i]}" = "active" ]; then
-          UI_STEP_STATES[$i]="done"
+        if [ "$i" -lt "$idx" ] && [ "${UI_STEP_STATES[i]}" = "active" ]; then
+          UI_STEP_STATES[i]="done"
         fi
       done
       UI_CURRENT_STEP="$idx"
@@ -99,13 +99,13 @@ ui_handle_event() {
     ERROR)
       UI_ERROR_TEXT="$a"
       if [ "$UI_CURRENT_STEP" -ge 0 ]; then
-        UI_STEP_STATES[$UI_CURRENT_STEP]="failed"
+        UI_STEP_STATES[UI_CURRENT_STEP]="failed"
       fi
       ;;
     DONE)
       local i
       for i in "${!UI_STEP_IDS[@]}"; do
-        UI_STEP_STATES[$i]="done"
+        UI_STEP_STATES[i]="done"
       done
       UI_CURRENT_STEP=-1
       UI_PROGRESS_DONE=0
@@ -166,8 +166,8 @@ ui_draw() {
 
   local i state label icon percent row_color extra suffix
   for i in "${!UI_STEP_IDS[@]}"; do
-    state="${UI_STEP_STATES[$i]}"
-    label="${UI_STEP_LABELS[$i]}"
+    state="${UI_STEP_STATES[i]}"
+    label="${UI_STEP_LABELS[i]}"
     icon="$(ui_step_icon "$state" "$UI_FRAME")"
     case "$state" in
       done) row_color="$C3" ;;
@@ -218,7 +218,7 @@ ui_render_loop() {
         mapfile -t ui_new_lines < <(tail -n +$((UI_LINE_CURSOR + 1)) "$UI_EVENTS_FILE")
         count=$((total - UI_LINE_CURSOR))
         for ((i = 0; i < count; i += 1)); do
-          line="${ui_new_lines[$i]:-}"
+          line="${ui_new_lines[i]:-}"
           [ -n "$line" ] && ui_handle_event "$line"
         done
         UI_LINE_CURSOR="$total"

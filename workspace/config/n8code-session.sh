@@ -26,7 +26,7 @@ log() { printf '[n8code-session] %s\n' "$*"; }
 
 port_open() {
   local port="$1"
-  ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$"
+  grep -qE "[:.]${port}$" < <(ss -ltn 2>/dev/null | awk '{print $4}')
 }
 
 wait_for_port() {

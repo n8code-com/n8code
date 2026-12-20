@@ -26,7 +26,6 @@ KEY_PATH="${PRIVATE_DIR}/enroll.pub"
 ENROLL_JSON="${PRIVATE_DIR}/enroll.json"
 COMPLETE_JSON="${PRIVATE_DIR}/complete.json"
 HOST_ENV="/etc/n8code/host.env"
-INSTALLER_URL="${N8CODE_INSTALLER_URL:-https://get.n8code.com/install-host.sh}"
 # The public repository is the source of truth: the host clones it and builds
 # the workspace image from its scripts.
 REPO_URL="${N8CODE_REPO_URL:-https://github.com/n8code-com/n8code}"
@@ -52,17 +51,17 @@ die() {
 # renders the same download bar as the host update. The enrollment token is the
 # credential; a failed ping never stops the install.
 report() {
-  local stage="$1" message="${2:-}" percent="${3:-0}" done="${4:-0}" total="${5:-0}"
+  local stage="$1" message="${2:-}" percent="${3:-0}" done_bytes="${4:-0}" total="${5:-0}"
   local speed="${6:-0}" eta="${7:-0}"
   [ -n "${TOKEN:-}" ] || return 0
   command -v jq >/dev/null 2>&1 || return 0
   local body
   body="$(jq -cn \
     --arg token "$TOKEN" --arg stage "$stage" --arg message "$message" \
-    --argjson percent "${percent:-0}" --argjson done "${done:-0}" \
+    --argjson percent "${percent:-0}" --argjson doneBytes "${done_bytes:-0}" \
     --argjson total "${total:-0}" --argjson speed "${speed:-0}" \
     --argjson eta "${eta:-0}" \
-    '{token:$token,stage:$stage,message:$message,percent:$percent,bytesDone:$done,bytesTotal:$total,speedBps:$speed,etaSeconds:$eta}')" \
+    '{token:$token,stage:$stage,message:$message,percent:$percent,bytesDone:$doneBytes,bytesTotal:$total,speedBps:$speed,etaSeconds:$eta}')" \
     || return 0
   curl -sS --max-time 8 -o /dev/null -X POST \
     "${CONTROL_PLANE%/}/api/fleet/enroll/progress" \
@@ -190,13 +189,13 @@ ui_emit_step() {
 }
 
 ui_handle_event() {
-  local line="$1" kind a b c d
-  IFS='|' read -r kind a b c d <<<"$line"
+  local line="$1" kind a b c _
+  IFS='|' read -r kind a b c _ <<<"$line"
   case "$kind" in
     STEP)
       local idx=-1 i
       for i in "${!UI_STEP_IDS[@]}"; do
-        if [ "${UI_STEP_IDS[$i]}" = "$a" ]; then idx=$i; break; fi
+        if [ "${UI_STEP_IDS[i]}" = "$a" ]; then idx=$i; break; fi
       done
       if [ "$idx" -lt 0 ]; then
         idx="${#UI_STEP_IDS[@]}"
@@ -205,13 +204,13 @@ ui_handle_event() {
         UI_STEP_STATES+=("active")
         UI_STEP_PERCENTS+=("${c:-0}")
       else
-        UI_STEP_LABELS[$idx]="$b"
-        UI_STEP_STATES[$idx]="active"
-        UI_STEP_PERCENTS[$idx]="${c:-0}"
+        UI_STEP_LABELS[idx]="$b"
+        UI_STEP_STATES[idx]="active"
+        UI_STEP_PERCENTS[idx]="${c:-0}"
       fi
       for i in "${!UI_STEP_IDS[@]}"; do
-        if [ "$i" -lt "$idx" ] && [ "${UI_STEP_STATES[$i]}" = "active" ]; then
-          UI_STEP_STATES[$i]="done"
+        if [ "$i" -lt "$idx" ] && [ "${UI_STEP_STATES[i]}" = "active" ]; then
+          UI_STEP_STATES[i]="done"
         fi
       done
       UI_CURRENT_STEP="$idx"
@@ -230,13 +229,13 @@ ui_handle_event() {
     ERROR)
       UI_ERROR_TEXT="$a"
       if [ "$UI_CURRENT_STEP" -ge 0 ]; then
-        UI_STEP_STATES[$UI_CURRENT_STEP]="failed"
+        UI_STEP_STATES[UI_CURRENT_STEP]="failed"
       fi
       ;;
     DONE)
       local i
       for i in "${!UI_STEP_IDS[@]}"; do
-        UI_STEP_STATES[$i]="done"
+        UI_STEP_STATES[i]="done"
       done
       UI_CURRENT_STEP=-1
       UI_PROGRESS_DONE=0
@@ -297,8 +296,8 @@ ui_draw() {
 
   local i state label icon percent row_color extra suffix
   for i in "${!UI_STEP_IDS[@]}"; do
-    state="${UI_STEP_STATES[$i]}"
-    label="${UI_STEP_LABELS[$i]}"
+    state="${UI_STEP_STATES[i]}"
+    label="${UI_STEP_LABELS[i]}"
     icon="$(ui_step_icon "$state" "$UI_FRAME")"
     case "$state" in
       done) row_color="$C3" ;;
@@ -349,7 +348,7 @@ ui_render_loop() {
         mapfile -t ui_new_lines < <(tail -n +$((UI_LINE_CURSOR + 1)) "$UI_EVENTS_FILE")
         count=$((total - UI_LINE_CURSOR))
         for ((i = 0; i < count; i += 1)); do
-          line="${ui_new_lines[$i]:-}"
+          line="${ui_new_lines[i]:-}"
           [ -n "$line" ] && ui_handle_event "$line"
         done
         UI_LINE_CURSOR="$total"
@@ -420,16 +419,16 @@ STAGED_RELEASE_ID=""
 STAGED_RELEASE_DIR=""
 
 progress_event() {
-  local stage="$1" percent="$2" done="${3:-0}" total="${4:-0}" speed="${5:-0}" eta="${6:-0}"
+  local stage="$1" percent="$2" done_bytes="${3:-0}" total="${4:-0}" speed="${5:-0}" eta="${6:-0}"
   if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
     printf '%s\n' "$(jq -cn \
       --arg stage "$stage" \
       --argjson percent "$percent" \
-      --argjson done "$done" \
+      --argjson doneBytes "$done_bytes" \
       --argjson total "$total" \
       --argjson speed "$speed" \
       --argjson eta "$eta" \
-      '{event:"progress",stage:$stage,percent:$percent,bytesDone:$done,bytesTotal:$total,speedBps:$speed,etaSeconds:$eta}')"
+      '{event:"progress",stage:$stage,percent:$percent,bytesDone:$doneBytes,bytesTotal:$total,speedBps:$speed,etaSeconds:$eta}')"
   fi
 }
 
@@ -547,15 +546,15 @@ save_restore_point() {
   local old
   while IFS= read -r old; do
     [ -n "$old" ] || continue
-    rm -rf "$points_dir/$old"
-  done < <(ls -1 "$points_dir" 2>/dev/null | grep -v '^\.' | LC_ALL=C sort -r | tail -n +4)
+    rm -rf "${points_dir:?}/${old:?}"
+  done < <(find "$points_dir" -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%f\n' 2>/dev/null | LC_ALL=C sort -r | tail -n +4)
   log "Host restore point saved: ${points_dir}/${id}"
 }
 
 latest_restore_point() {
   local points_dir="${N8CODE_RESTORE_ROOT:-$WORK_DIR/restore-points}"
   [ -d "$points_dir" ] || return 0
-  ls -1 "$points_dir" 2>/dev/null | grep -v '^\.' | LC_ALL=C sort -r | head -1 || true
+  find "$points_dir" -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%f\n' 2>/dev/null | LC_ALL=C sort -r | head -1 || true
 }
 
 restore_host_config() {
@@ -579,19 +578,29 @@ restore_host_config() {
   local root="${N8CODE_HOST_ROOT:-}"
   root="${root%/}"
   local tar_root="${root:-/}"
-  local path
+  local path remove_path etc_n8code
+  if [ -n "$root" ]; then
+    etc_n8code="$root/etc/n8code"
+  else
+    etc_n8code="/etc/n8code"
+  fi
   # Remove managed host files created after the snapshot and replace /etc/n8code
   # so files added by the newer release do not survive the rollback.
   while IFS= read -r path; do
     [ -n "$path" ] || continue
-    if [ "$path" = "etc/n8code" ]; then
-      rm -rf "${root}/$path"
+    if [ -n "$root" ]; then
+      remove_path="$root/$path"
     else
-      rm -f "${root}/$path"
+      remove_path="/$path"
+    fi
+    if [ "$path" = "etc/n8code" ]; then
+      rm -rf -- "$remove_path"
+    else
+      rm -f -- "$remove_path"
     fi
   done < <(comm -23 "$current_list" "$snapshot_list")
   if grep -qx 'etc/n8code' "$snapshot_list"; then
-    rm -rf "${root}/etc/n8code"
+    rm -rf -- "$etc_n8code"
   fi
   # Restore everything except the running CLI. The CLI is replaced atomically
   # so bash keeps reading the old inode while this rollback is still running.
@@ -634,7 +643,8 @@ ensure_core_layout() {
   done
   if [ ! -L "$CORE_ROOT/current" ] && [ -d "$CORE_ROOT/.git" ]; then
     log "Migrating legacy core checkout into staged releases layout"
-    local legacy_rel="releases/legacy-$(date -u +%Y%m%d%H%M%S)"
+    local legacy_rel
+    legacy_rel="releases/legacy-$(date -u +%Y%m%d%H%M%S)"
     install -d -m 0755 "$CORE_ROOT/$legacy_rel"
     local entry base
     for entry in "$CORE_ROOT"/* "$CORE_ROOT"/.[!.]* "$CORE_ROOT"/..?*; do
@@ -683,7 +693,6 @@ fetch_engine() {
     die "Could not clone ${REPO_URL}"
   fi
   ENGINE_VERSION="$(jq -r '.version // empty' "$staging/version.json" 2>/dev/null || true)"
-  IMAGE_VERSION_REPO="$(jq -r '.image // empty' "$staging/version.json" 2>/dev/null || true)"
   [ -n "$ENGINE_VERSION" ] || ENGINE_VERSION="$(git -C "$staging" rev-parse --short HEAD 2>/dev/null || true)"
   [ -n "$ENGINE_VERSION" ] || ENGINE_VERSION="unknown"
 
@@ -739,16 +748,18 @@ fetch_engine() {
 }
 
 run_update() {
-  local rollback=0 scope="" features_arg=""
+  # --scope and the legacy --host-only/--all flags are accepted for sudoers
+  # compatibility; Docker hosts always run the same full in-place core update.
+  local rollback=0 _scope="" features_arg=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --rollback) rollback=1; shift ;;
-      --scope) scope="${2:-}"; shift 2 ;;
-      --scope=*) scope="${1#*=}"; shift ;;
+      --scope) _scope="${2:-}"; shift 2 ;;
+      --scope=*) _scope="${1#*=}"; shift ;;
       --features) features_arg="${2:-}"; shift 2 ;;
       --features=*) features_arg="${1#*=}"; shift ;;
-      --host-only) scope="host"; shift ;;
-      --all) scope="all"; shift ;;
+      --host-only) _scope="host"; shift ;;
+      --all) _scope="all"; shift ;;
       *) shift ;;
     esac
   done
@@ -840,7 +851,7 @@ run_update() {
   stage_event finalize "Verifying the updated host"
 
   if [ "$docker_runtime" = "1" ]; then
-    progress_event done 100 0 0 0 0
+    progress_event "done" 100 0 0 0 0
     if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
       printf '%s\n' "$(jq -cn --arg version "$version" \
         '{event:"done",version:$version,restartRequired:false}')"
@@ -849,7 +860,7 @@ run_update() {
     return 0
   fi
 
-  progress_event done 100 0 0 0 0
+  progress_event "done" 100 0 0 0 0
   if [ "${N8CODE_UPDATE_PROGRESS:-0}" = "1" ] || [ ! -t 1 ]; then
     printf '%s\n' "$(jq -cn --arg version "$version" \
       --argjson restart "$([ "$image_changed" = "1" ] && echo true || echo false)" \
@@ -995,13 +1006,13 @@ run_uninstall() {
 
   if command -v incus >/dev/null 2>&1; then
     for alias in "$image_name" "$site_image" "$legacy_image_name"; do
-      if incus image alias list --format csv | cut -d, -f1 | grep -qx "$alias"; then
+      if grep -qx "$alias" < <(incus image alias list --format csv | cut -d, -f1); then
         log "Deleting image ${alias}"
         incus image delete "$alias" >/dev/null 2>&1 || warn "Could not delete image ${alias}"
       fi
     done
     for profile in "$profile_name" "$site_profile" cloud9-ws; do
-      if incus profile list --format csv -c n | grep -qx "$profile"; then
+      if grep -qx "$profile" < <(incus profile list --format csv -c n); then
         log "Deleting profile ${profile}"
         incus profile delete "$profile" >/dev/null 2>&1 || warn "Could not delete profile ${profile}"
       fi
@@ -1013,7 +1024,7 @@ run_uninstall() {
       | while read -r volume; do
           [ -n "$volume" ] && incus storage volume delete "$pool_name" "$volume" >/dev/null 2>&1 || true
         done || true
-    if incus storage list --format csv -c n | grep -qx "$pool_name"; then
+    if grep -qx "$pool_name" < <(incus storage list --format csv -c n); then
       log "Deleting storage pool ${pool_name}"
       timeout 120 incus storage delete "$pool_name" >/dev/null 2>&1 \
         || warn "Could not delete storage pool ${pool_name}; it may still hold volumes"
@@ -1066,7 +1077,7 @@ run_uninstall() {
 
   # The host user name comes from host.env. It is only ever passed as an argv
   # value here, never interpolated into a shell script.
-  if ! printf '%s' "$ssh_user" | grep -Eq '^[a-z_][a-z0-9_-]*$'; then
+  if [[ ! "$ssh_user" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
     die "Refusing to remove an invalid host user name."
   fi
   if [ "$detached" = "1" ]; then
@@ -1139,7 +1150,7 @@ run_enable_updates() {
     fi
   fi
   user="${user:-${SUDO_USER:-n8code}}"
-  printf '%s' "$user" | grep -Eq '^[a-z_][a-z0-9_-]*$' \
+  [[ "$user" =~ ^[a-z_][a-z0-9_-]*$ ]] \
     || die "Invalid host user name: ${user}"
   id -u "$user" >/dev/null 2>&1 || die "The host user ${user} does not exist."
   install -d -m 0755 /etc/sudoers.d
@@ -1274,6 +1285,7 @@ on_exit() {
 }
 trap on_exit EXIT
 
+# shellcheck disable=SC1091
 . /etc/os-release
 case "${ID:-}" in
   ubuntu|debian|linuxmint|pop|fedora|rhel|centos|almalinux|rocky|ol|arch|manjaro) ;;
@@ -1460,7 +1472,7 @@ if [ ! -x /usr/local/bin/n8code ]; then
 fi
 
 rm -f "$KEY_PATH" "$ENROLL_JSON" "$COMPLETE_JSON"
-report done "Server ready" 100
+report "done" "Server ready" 100
 ui_emit_step verify "Server ready" 100
 UI_FINISHED=1
 ui_finish 0

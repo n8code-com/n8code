@@ -145,7 +145,7 @@ function commandWatch() {
     pending.set(rel, timer)
   }
 
-  const startPolling = (config) => {
+  const startPolling = () => {
     if (pollTimer) return
     log("falling back to polling the workspace")
     const scan = () => {
@@ -155,7 +155,7 @@ function commandWatch() {
       walkFiles(
         "",
         scanConfig,
-        (abs, rel, stat) => {
+        (_abs, rel, stat) => {
           count += 1
           next.set(rel, { mtimeMs: stat.mtimeMs, size: stat.size })
         },
@@ -195,7 +195,7 @@ function commandWatch() {
     }, 15_000)
   }
 
-  const startWatcher = (config, signature) => {
+  const startWatcher = (signature) => {
     lastSignature = signature
     try {
       watcher = fs.watch(
@@ -210,12 +210,12 @@ function commandWatch() {
       watcher.on("error", (error) => {
         logError(error)
         stopWatcher()
-        startPolling(readConfig())
+        startPolling()
       })
       log(`watching ${WORKSPACE_ROOT}`)
     } catch (error) {
       logError(error)
-      startPolling(config)
+      startPolling()
     }
   }
 
@@ -231,7 +231,7 @@ function commandWatch() {
         // Polling already handles config by re-reading inside each scan.
       } else {
         if (watcher && signature !== lastSignature) stopWatcher()
-        if (!watcher) startWatcher(config, signature)
+        if (!watcher) startWatcher(signature)
       }
     }
     setTimeout(tick, 5000)

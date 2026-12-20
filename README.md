@@ -90,6 +90,34 @@ Arch x86_64 with systemd, Docker 27.x + CRIU and root access. Android (Redroid)
 needs the kernel binder driver; the installer loads `binder_linux` and mounts
 binderfs when `android` is enabled.
 
+## Development checks
+
+The engine is plain shell and Node ESM. The tooling below is dev-only and is
+never installed on a host:
+
+```bash
+npm install    # Biome + ShellCheck (the wrapper downloads the binary on first use)
+npm run lint   # JS lint (Biome) and shell lint (bash -n + ShellCheck)
+npm test       # node --test tests/*.test.mjs
+npm run check  # lint + tests
+```
+
+`npm run lint:js` and `npm run lint:sh` run the two halves separately. The
+shell pass syntax-checks every shell file and runs ShellCheck at its default
+severity over every runnable shell script, including container entrypoints and
+workspace config helpers (`workspace/**`, `scripts/**`, `infra/**`, the
+generated `install-host.sh`/`n8code`). The `src/**` shell fragments are
+concatenated into those generated artifacts, so they are checked there; run
+`bash scripts/build-standalone.sh --check` to confirm the artifacts are current.
+
+After editing `src/` fragments, regenerate the committed bundles and confirm
+they are current:
+
+```bash
+bash scripts/build-standalone.sh
+bash scripts/build-standalone.sh --check
+```
+
 ## Publishing
 
 `get.n8code.com` is a static mirror of this repository. Nothing on it talks to

@@ -39,7 +39,6 @@ fi
 # ---------------------------------------------------------------------------
 # Docker workspace runtime (docker 27.x + CRIU on the host)
 # ---------------------------------------------------------------------------
-DOCKER_SETUP_RAN=0
 if [ "$DOCKER_RUNTIME" = "1" ]; then
   if declare -F n8code_ui_step >/dev/null 2>&1; then
     n8code_ui_step docker "Installing Docker 27.x + CRIU"
@@ -48,7 +47,6 @@ if [ "$DOCKER_RUNTIME" = "1" ]; then
   if [ -f "$DOCKER_SETUP" ]; then
     log "Installing the Docker workspace runtime (docker 27.x + CRIU)"
     N8CODE_SSH_USER="$SSH_USER" bash "$DOCKER_SETUP" || die "The Docker workspace runtime could not be installed"
-    DOCKER_SETUP_RAN=1
   else
     warn "scripts/docker-host-setup.sh not found in the engine; skipping the Docker runtime"
   fi

@@ -39,15 +39,6 @@ fi
 # workspace-bundles.sh by scripts/build-standalone.sh).
 # ---------------------------------------------------------------------------
 
-version_matches() {
-  local current="$1" wanted="$2"
-  [ -n "$current" ] || return 1
-  case "$current" in
-    "$wanted" | "$wanted".*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
 ensure_mise() {
   if [ -x /home/dev/.local/bin/mise ]; then
     return 0
@@ -78,10 +69,6 @@ apt_update_once() {
   apt-get update -qq >/dev/null 2>&1 || return 1
   N8CODE_APT_UPDATED=1
   return 0
-}
-
-apt_install_quiet() {
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@" >/dev/null 2>&1
 }
 # ---------------------------------------------------------------------------
 # Project metadata: one-time migration from the pre-rename folder
@@ -245,7 +232,7 @@ log() { printf '[n8code-session] %s\n' "$*"; }
 
 port_open() {
   local port="$1"
-  ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$"
+  grep -qE "[:.]${port}$" < <(ss -ltn 2>/dev/null | awk '{print $4}')
 }
 
 wait_for_port() {
@@ -847,7 +834,8 @@ firefox_is_mozilla_deb() {
 backup_snap_firefox_data() {
   [ -d /home/dev/snap/firefox ] || return 0
   local backup_dir=/home/dev/.n8code/backups
-  local backup="$backup_dir/firefox-snap-$(date +%Y%m%d-%H%M%S).tar.gz"
+  local backup
+  backup="$backup_dir/firefox-snap-$(date +%Y%m%d-%H%M%S).tar.gz"
   install -d -m 0700 -o dev -g dev "$backup_dir" 2>/dev/null || return 0
   tar -C /home/dev/snap -czf "$backup" firefox 2>/dev/null || true
   chown dev:dev "$backup" 2>/dev/null || true

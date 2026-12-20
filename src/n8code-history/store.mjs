@@ -173,7 +173,7 @@ function pruneWorkspace(config) {
         const stat = fs.statSync(file)
         files.push({
           file,
-          meta: file.slice(0, -".blob".length) + ".json",
+          meta: `${file.slice(0, -".blob".length)}.json`,
           at: stat.mtimeMs,
           size: stat.size,
         })
@@ -302,7 +302,7 @@ function writeWorkspaceFile(abs, buffer, mode) {
     try {
       fs.renameSync(tmp, abs)
     } catch (error) {
-      const code = error && error.code
+      const code = error?.code
       if (code !== "EBUSY" && code !== "EXDEV" && code !== "EPERM") throw error
       // A single-file bind mount or a filesystem without replace-rename falls
       // back to an in-place write; the file is still saved, just not atomically.

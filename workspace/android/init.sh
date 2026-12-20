@@ -53,7 +53,6 @@ runuser -u dev -- env HOME=/home/dev kasmvncserver :1 \
   -fg -geometry "${WIDTH}x${HEIGHT}" -depth 24 -SecurityTypes None -disableBasicAuth \
   -select-de manual -interface 0.0.0.0 -websocketPort "$WEB_PORT" -noxstartup \
   >/tmp/kasm-android.log 2>&1 &
-KASM_PID=$!
 for _ in $(seq 1 30); do
   if (exec 3<>/dev/tcp/127.0.0.1/"$WEB_PORT") 2>/dev/null; then break; fi
   sleep 2

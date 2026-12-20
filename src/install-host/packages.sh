@@ -49,6 +49,6 @@ fi
 if [ "$DISABLE_UFW" = "1" ]; then
   log "Disabling ufw by request (--disable-ufw)"
   systemctl disable --now ufw 2>/dev/null || true
-elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then
+elif command -v ufw >/dev/null 2>&1 && grep -q 'Status: active' <<<"$(ufw status 2>/dev/null)"; then
   warn "ufw is active. N8code does not change it; open the workspace container ports yourself or pass --disable-ufw."
 fi

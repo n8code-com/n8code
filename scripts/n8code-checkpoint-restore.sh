@@ -31,7 +31,7 @@ for _attempt in 1 2 3; do
   status=$?
   [ "$status" -eq 0 ] && exit 0
   digest="$(printf '%s' "$err" | grep -oE 'sha256:[0-9a-f]{64}' | head -1)"
-  if [ -z "$digest" ] || ! printf '%s' "$err" | grep -q "already exists"; then
+  if [ -z "$digest" ] || ! grep -q "already exists" <<<"$err"; then
     printf '%s\n' "$err" >&2
     exit "$status"
   fi

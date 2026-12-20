@@ -154,7 +154,7 @@ docker volume inspect "$EDGE_CONFIG_VOLUME" >/dev/null 2>&1 \
   || docker volume create "$EDGE_CONFIG_VOLUME" >/dev/null
 
 port_free() {
-  ! ss -ltnH "sport = :$1" 2>/dev/null | grep -q .
+  ! grep -q . < <(ss -ltnH "sport = :$1" 2>/dev/null)
 }
 
 MODE="$EDGE_MODE"

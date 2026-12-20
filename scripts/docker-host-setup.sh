@@ -21,6 +21,7 @@ if [ -f "$SCRIPT_DIR/n8code-ui.sh" ]; then
   . "$SCRIPT_DIR/n8code-ui.sh"
 fi
 
+# shellcheck disable=SC1091
 . /etc/os-release
 case "${ID:-}" in
   ubuntu|debian) ;;
@@ -54,14 +55,14 @@ fi
 docker_runtime_ready() {
   command -v docker >/dev/null 2>&1 || return 1
   docker info >/dev/null 2>&1 || return 1
-  docker --version 2>/dev/null | grep -q 'version 27\.' || return 1
+  grep -q 'version 27\.' <<<"$(docker --version 2>/dev/null)" || return 1
   command -v criu >/dev/null 2>&1 || return 1
   systemctl is-active --quiet docker || return 1
   [ -f /etc/docker/daemon.json ] || return 1
   grep -Eq '"experimental"[[:space:]]*:[[:space:]]*true' /etc/docker/daemon.json || return 1
   grep -qx 'unprivileged' /etc/criu/runc.conf 2>/dev/null || return 1
   if id "$HOST_USER" >/dev/null 2>&1; then
-    id -nG "$HOST_USER" 2>/dev/null | tr ' ' '\n' | grep -qx docker || return 1
+    grep -qx docker < <(id -nG "$HOST_USER" 2>/dev/null | tr ' ' '\n') || return 1
   fi
   return 0
 }

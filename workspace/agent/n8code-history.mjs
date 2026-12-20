@@ -407,7 +407,7 @@ function pruneWorkspace(config) {
         const stat = fs.statSync(file)
         files.push({
           file,
-          meta: file.slice(0, -".blob".length) + ".json",
+          meta: `${file.slice(0, -".blob".length)}.json`,
           at: stat.mtimeMs,
           size: stat.size,
         })
@@ -536,7 +536,7 @@ function writeWorkspaceFile(abs, buffer, mode) {
     try {
       fs.renameSync(tmp, abs)
     } catch (error) {
-      const code = error && error.code
+      const code = error?.code
       if (code !== "EBUSY" && code !== "EXDEV" && code !== "EPERM") throw error
       // A single-file bind mount or a filesystem without replace-rename falls
       // back to an in-place write; the file is still saved, just not atomically.
@@ -762,7 +762,7 @@ async function commandSave(args) {
   try {
     if (config.enabled) {
       try {
-        if (old && old.equals(content)) {
+        if (old?.equals(content)) {
           unchanged = true
         } else {
           if (old) {
@@ -1360,7 +1360,7 @@ function commandWatch() {
     pending.set(rel, timer)
   }
 
-  const startPolling = (config) => {
+  const startPolling = () => {
     if (pollTimer) return
     log("falling back to polling the workspace")
     const scan = () => {
@@ -1370,7 +1370,7 @@ function commandWatch() {
       walkFiles(
         "",
         scanConfig,
-        (abs, rel, stat) => {
+        (_abs, rel, stat) => {
           count += 1
           next.set(rel, { mtimeMs: stat.mtimeMs, size: stat.size })
         },
@@ -1410,7 +1410,7 @@ function commandWatch() {
     }, 15_000)
   }
 
-  const startWatcher = (config, signature) => {
+  const startWatcher = (signature) => {
     lastSignature = signature
     try {
       watcher = fs.watch(
@@ -1425,12 +1425,12 @@ function commandWatch() {
       watcher.on("error", (error) => {
         logError(error)
         stopWatcher()
-        startPolling(readConfig())
+        startPolling()
       })
       log(`watching ${WORKSPACE_ROOT}`)
     } catch (error) {
       logError(error)
-      startPolling(config)
+      startPolling()
     }
   }
 
@@ -1446,7 +1446,7 @@ function commandWatch() {
         // Polling already handles config by re-reading inside each scan.
       } else {
         if (watcher && signature !== lastSignature) stopWatcher()
-        if (!watcher) startWatcher(config, signature)
+        if (!watcher) startWatcher(signature)
       }
     }
     setTimeout(tick, 5000)
@@ -1506,7 +1506,6 @@ async function main() {
       commandWatch()
       // The watcher owns the process lifetime; resolve only on SIGTERM.
       return new Promise(() => {})
-    case "help":
     default:
       return {
         ok: true,

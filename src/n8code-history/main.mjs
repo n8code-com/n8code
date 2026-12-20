@@ -35,7 +35,6 @@ async function main() {
       commandWatch()
       // The watcher owns the process lifetime; resolve only on SIGTERM.
       return new Promise(() => {})
-    case "help":
     default:
       return {
         ok: true,

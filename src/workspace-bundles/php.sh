@@ -40,6 +40,7 @@ bundle_php() {
       rm -f "$installer"
       return 1
     fi
+    # shellcheck disable=SC2016 # $argv is a PHP variable, not shell expansion.
     actual="$(php -r 'echo hash_file("sha384", $argv[1]);' -- "$installer" 2>/dev/null || true)"
     if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
       log "Composer installer checksum verification failed"

@@ -30,6 +30,9 @@ on:
       - "workspace/**"
       - "tests/**"
       - "infra/**"
+      - "package.json"
+      - "package-lock.json"
+      - "biome.json"
       - ".github/workflows/publish.yml"
   pull_request:
   workflow_dispatch:
@@ -53,21 +56,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y shellcheck jq
 
+      - name: JS lint
+        run: |
+          npm ci
+          npx biome lint .
+
       - name: The published artifacts match src/
         run: bash scripts/build-standalone.sh --check
 
-      - name: Shell syntax
-        run: |
-          set -euo pipefail
-          for file in install-host.sh n8code scripts/*.sh workspace/backup/n8code-backup; do
-            bash -n "$file"
-          done
-
-      - name: ShellCheck
-        run: |
-          set -euo pipefail
-          shellcheck --severity=error \
-            install-host.sh n8code scripts/*.sh workspace/backup/n8code-backup
+      - name: Shell lint
+        run: npm run lint:sh
 
       - name: Node syntax
         run: |

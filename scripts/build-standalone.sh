@@ -54,7 +54,8 @@ append_module() {
 build() {
   local out="$1"
   shift
-  local tmp="${TMP_DIR}/$(basename "$out")"
+  local tmp
+  tmp="${TMP_DIR}/$(basename "$out")"
   : >"$tmp"
   local file
   for file in "$@"; do

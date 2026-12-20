@@ -83,7 +83,7 @@ async function commandSave(args) {
   try {
     if (config.enabled) {
       try {
-        if (old && old.equals(content)) {
+        if (old?.equals(content)) {
           unchanged = true
         } else {
           if (old) {
