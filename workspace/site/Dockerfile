@@ -27,9 +27,9 @@ RUN set -eu; \
       sed -i -E "s#https?://(archive|security)\.ubuntu\.com/ubuntu#${APT_MIRROR}#g" /etc/apt/sources.list.d/ubuntu.sources; \
     fi; \
     apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl gnupg procps \
+ && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
  && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
- && apt-get install -y --no-install-recommends nodejs caddy \
+ && apt-get install -y --no-install-recommends nodejs caddy git openssh-client build-essential python3 procps \
  && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --system n8code \
@@ -44,7 +44,8 @@ COPY edge/Caddyfile /etc/caddy/Caddyfile
 COPY site/init.sh /usr/local/bin/n8code-site-init
 
 RUN chmod 0755 /usr/local/bin/n8code-site-init \
- && chmod 0644 /opt/n8code/site/server.mjs /opt/n8code/edge/router.mjs /etc/caddy/Caddyfile
+ && chmod 0644 /opt/n8code/site/server.mjs /opt/n8code/edge/router.mjs /etc/caddy/Caddyfile \
+ && (corepack enable 2>/dev/null || true)
 
 EXPOSE 80 443 8080 8081
 

@@ -119,6 +119,11 @@ function loadRoutes() {
       target,
       siteId: typeof entry.siteId === "string" ? entry.siteId : "",
       kind: entry.kind === "service" ? "service" : "static",
+      ...(typeof entry.redirectTo === "string" &&
+      normalizeHost(entry.redirectTo) &&
+      normalizeHost(entry.redirectTo) !== host
+        ? { redirectTo: normalizeHost(entry.redirectTo) }
+        : {}),
     })
   }
   routes = next
@@ -194,6 +199,15 @@ function handleProxy(req, res) {
   if (!route) {
     return sendError(res, 404, "Site not found", "This domain is not connected to an N8code site.")
   }
+  if (route.redirectTo) {
+    const rawUrl = String(req.url || "/")
+    const target = rawUrl.startsWith("/") && !rawUrl.startsWith("//") ? rawUrl : "/"
+    res.statusCode = 301
+    res.setHeader("Location", `https://${route.redirectTo}${target}`)
+    res.setHeader("Cache-Control", "no-store")
+    res.end()
+    return
+  }
   const [targetHost, targetPort] = route.target.split(":")
   const upstream = http.request(
     {
@@ -225,6 +239,10 @@ function handleUpgrade(req, socket, head) {
   const host = requestHost(req)
   const route = host ? routes.get(host) : null
   if (!route) {
+    socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
+    return socket.destroy()
+  }
+  if (route.redirectTo) {
     socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
     return socket.destroy()
   }

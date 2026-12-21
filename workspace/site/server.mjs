@@ -505,16 +505,51 @@ function handleUpgrade(req, socket, head) {
   socket.on("error", () => upstream.destroy())
 }
 
+function probeServicePort(callback) {
+  const socket = net.connect(config.servicePort, "127.0.0.1")
+  let settled = false
+  const finish = (ok, error) => {
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    socket.destroy()
+    callback(ok, error)
+  }
+  const timer = setTimeout(() => finish(false, "upstream timeout"), 1500)
+  socket.once("connect", () => finish(true))
+  socket.once("error", (error) => finish(false, error.message))
+}
+
+function respondHealth(res, statusCode, payload) {
+  res.statusCode = statusCode
+  res.setHeader("Content-Type", "application/json")
+  res.setHeader("Cache-Control", "no-store")
+  res.end(JSON.stringify(payload))
+}
+
+function handleHealth(res) {
+  const base = { uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000) }
+  if (config.kind === "service") {
+    probeServicePort((ok, error) => {
+      if (ok) respondHealth(res, 200, { ok: true, ...base })
+      else respondHealth(res, 503, { ok: false, ...base, error: error || "app not ready" })
+    })
+    return
+  }
+  const indexPath = path.join(config.root, config.index)
+  let ready = false
+  try {
+    ready = fs.statSync(indexPath).isFile()
+  } catch {
+    ready = false
+  }
+  if (ready) respondHealth(res, 200, { ok: true, ...base })
+  else respondHealth(res, 503, { ok: false, ...base, error: `${config.index} is not deployed yet` })
+}
+
 const server = http.createServer((req, res) => {
   if (req.url === HEALTH_PATH || req.url?.startsWith(`${HEALTH_PATH}?`)) {
-    res.setHeader("Content-Type", "application/json")
-    res.setHeader("Cache-Control", "no-store")
-    res.end(
-      JSON.stringify({
-        ok: true,
-        uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
-      }),
-    )
+    handleHealth(res)
     return
   }
   if (config.redirects && config.redirects.length > 0) {
