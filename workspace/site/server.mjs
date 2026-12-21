@@ -132,6 +132,7 @@ function loadConfig() {
       index,
       notFound,
       spa,
+      cachePreset: parsed.cachePreset === "aggressive" ? "aggressive" : "standard",
       headers: sanitizeHeaders(parsed.headers),
       redirects: sanitizeRedirects(parsed.redirects),
       previews: sanitizePreviews(parsed.previews),
@@ -302,9 +303,20 @@ function etag(stat) {
   return `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`
 }
 
-function cacheControl(pathname, index) {
-  if (pathname.endsWith(`/${index}`) || pathname === "/" || !pathname.includes(".")) {
-    return "no-cache"
+function cacheControl(pathname, index, preset) {
+  const lower = pathname.toLowerCase()
+  if (
+    lower.endsWith(`/${index.toLowerCase()}`) ||
+    lower === "/" ||
+    lower.endsWith(".html") ||
+    lower.endsWith(".htm") ||
+    !pathname.includes(".")
+  ) {
+    // Aggressive lets a CDN keep whole pages for a few minutes; the control
+    // plane purges the cache after every deploy. Standard always revalidates.
+    return preset === "aggressive"
+      ? "public, max-age=60, s-maxage=600, stale-while-revalidate=60"
+      : "no-cache"
   }
   if (pathname.includes("/assets/") || /\.[0-9a-f]{8,}\./i.test(pathname)) {
     return "public, max-age=31536000, immutable"
@@ -356,7 +368,7 @@ async function serveFile(req, res, filePath, pathname, root = config.root, statu
   const type = MIME.get(path.extname(filePath).toLowerCase()) || "application/octet-stream"
   const tag = etag(stat)
   res.setHeader("Content-Type", type)
-  res.setHeader("Cache-Control", cacheControl(pathname, config.index))
+  res.setHeader("Cache-Control", cacheControl(pathname, config.index, config.cachePreset))
   res.setHeader("ETag", tag)
   res.setHeader("Last-Modified", stat.mtime.toUTCString())
   applyHeaders(res)
