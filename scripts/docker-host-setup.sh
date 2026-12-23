@@ -47,6 +47,23 @@ if [ -f "$SWAP_HELPER" ]; then
   bash "$SWAP_HELPER" || echo "docker-host-setup: swap setup failed; continuing without new swap" >&2
 fi
 
+# CRIU checkpoint settings for whole-workspace hibernate: allow established
+# TCP sockets, and disable io_uring host-wide where the kernel supports it
+# (libuv 1.50+ uses io_uring unconditionally for epoll batching when enabled,
+# which CRIU cannot dump). Applied before the readiness fast path so an update
+# never has to restart dockerd just to refresh these files.
+mkdir -p /etc/criu /etc/sysctl.d
+if ! grep -qx 'unprivileged' /etc/criu/runc.conf 2>/dev/null \
+  || ! grep -qx 'tcp-established' /etc/criu/runc.conf 2>/dev/null \
+  || ! grep -qx 'file-locks' /etc/criu/runc.conf 2>/dev/null; then
+  printf 'unprivileged\ntcp-established\nfile-locks\n' > /etc/criu/runc.conf
+fi
+printf 'kernel.io_uring_disabled = 2\n' > /etc/sysctl.d/99-n8code-criu.conf
+if [ -e /proc/sys/kernel/io_uring_disabled ]; then
+  [ "$(cat /proc/sys/kernel/io_uring_disabled 2>/dev/null)" = "2" ] \
+    || sysctl -q kernel.io_uring_disabled=2 >/dev/null 2>&1 || true
+fi
+
 # `n8code update` re-runs install-host.sh, which calls this script. Never
 # restart dockerd (that stops user workspace containers because they use
 # --restart=no) when the host is already on the supported Docker 27.x + CRIU
@@ -61,6 +78,11 @@ docker_runtime_ready() {
   [ -f /etc/docker/daemon.json ] || return 1
   grep -Eq '"experimental"[[:space:]]*:[[:space:]]*true' /etc/docker/daemon.json || return 1
   grep -qx 'unprivileged' /etc/criu/runc.conf 2>/dev/null || return 1
+  grep -qx 'tcp-established' /etc/criu/runc.conf 2>/dev/null || return 1
+  grep -qx 'file-locks' /etc/criu/runc.conf 2>/dev/null || return 1
+  if [ -e /proc/sys/kernel/io_uring_disabled ]; then
+    [ "$(cat /proc/sys/kernel/io_uring_disabled 2>/dev/null)" = "2" ] || return 1
+  fi
   if id "$HOST_USER" >/dev/null 2>&1; then
     grep -qx docker < <(id -nG "$HOST_USER" 2>/dev/null | tr ' ' '\n') || return 1
   fi
@@ -139,9 +161,13 @@ fi
 if declare -F n8code_ui_detail >/dev/null 2>&1; then
   n8code_ui_detail "Configuring the Docker daemon"
 fi
-mkdir -p /etc/docker /etc/criu
+mkdir -p /etc/docker /etc/criu /etc/sysctl.d
 printf '%s\n' '{"experimental": true}' > /etc/docker/daemon.json
-echo unprivileged > /etc/criu/runc.conf
+printf '%s\n' unprivileged tcp-established file-locks > /etc/criu/runc.conf
+printf 'kernel.io_uring_disabled = 2\n' > /etc/sysctl.d/99-n8code-criu.conf
+if [ -e /proc/sys/kernel/io_uring_disabled ]; then
+  sysctl -q kernel.io_uring_disabled=2 >/dev/null 2>&1 || true
+fi
 systemctl enable docker
 systemctl restart docker
 for _ in $(seq 1 30); do

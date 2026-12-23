@@ -12,11 +12,14 @@
 # The token is created by the authenticated n8code app (Servers -> Add server).
 set -euo pipefail
 
-CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.sg.n8code.com}"
-# `api.n8code.com` was the pre-regional alias. Hosts enrolled before the split
-# still carry it in /etc/n8code/host.env; map it to the canonical Singapore API
-# so the next `n8code update` rewrites host.env and the alias can be removed.
-CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.com}"
+CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.n8code.com}"
+# The retired `api.sg/eu/us.n8code.com` aliases all forwarded to the single
+# master API; hosts enrolled before the cleanup may still carry one in
+# /etc/n8code/host.env. Map them to the canonical host so the next
+# `n8code update` rewrites host.env.
+CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.sg.n8code.com/https:\/\/api.n8code.com}"
+CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.eu.n8code.com/https:\/\/api.n8code.com}"
+CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.us.n8code.com/https:\/\/api.n8code.com}"
 TOKEN=""
 SERVER_NAME=""
 ADMIN_CIDR=""
@@ -75,6 +78,7 @@ usage() {
 Usage:
   n8code install --enroll TOKEN   Enroll and install this server
   n8code update                   Stage a new core release and switch it atomically
+  n8code update --features LIST   Apply an explicit shared-feature selection
   n8code update --rollback        Switch back to the previous core release and host config
   n8code uninstall                Remove everything n8code installed on this host
   n8code enable-updates           Allow the key-only host user to run updates
@@ -83,13 +87,19 @@ Usage:
 
 Install options:
   --enroll TOKEN          One-time enrollment token from the n8code app.
-  --control-plane URL     API base URL (default https://api.sg.n8code.com).
+  --control-plane URL     API base URL (default https://api.n8code.com).
   --name NAME             Server label override.
   --admin-cidr CIDR       Extra fail2ban allow-list CIDR.
   --features LIST         Shared features to enable: sites, display, android
                           (comma separated; default: none).
   --yes                   Skip the confirmation prompt.
   -h, --help              Show this help.
+
+Update options:
+  --scope host|image|all  Compatibility scope; Docker hosts run the core update.
+  --features LIST         Shared features: sites, display, android, or none.
+                          Pass none to remove all shared containers. Omitting
+                          the flag keeps the features recorded in host.env.
 
 One-line install:
   curl -fsSL https://get.n8code.com | sudo bash -s -- --enroll TOKEN

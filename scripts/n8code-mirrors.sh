@@ -304,6 +304,25 @@ cmd_configure() {
   old_mirror="$(read_cache_value N8CODE_APT_MIRROR)"
   valid_url "$old_mirror" || old_mirror=""
 
+  # A validated mirror is reused for a day: re-probing every candidate on every
+  # `n8code update` costs several seconds per run. `--refresh` (or removing the
+  # cache file) forces a new probe; a mirror that goes bad can be refreshed the
+  # same way.
+  local refresh=0 cache_ttl cache_age
+  if [ "${1:-}" = "--refresh" ]; then
+    refresh=1
+    shift
+  fi
+  cache_ttl="${N8CODE_MIRROR_CACHE_TTL:-86400}"
+  if [ "$refresh" != "1" ] && [ -n "$old_mirror" ] && [ -r "$CACHE_FILE" ]; then
+    cache_age=$(( $(date +%s) - $(stat -c %Y "$CACHE_FILE" 2>/dev/null || echo 0) ))
+    if [ "$cache_age" -ge 0 ] && [ "$cache_age" -lt "$cache_ttl" ]; then
+      log "reusing cached apt mirror ${old_mirror} (${cache_age}s old; pass --refresh to re-probe)"
+      rewrite_ubuntu_sources "$old_mirror" "$old_mirror"
+      return 0
+    fi
+  fi
+
   suite_list="$(required_suites | awk '!seen[$0]++')"
   if [ -z "$suite_list" ]; then
     suite_list="$(printf '%s\n' "${DOCKER_BASE_SUITES[@]}")"

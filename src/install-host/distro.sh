@@ -55,7 +55,11 @@ pkg_exists() {
 
 if [ -n "$SSH_PUBKEY_FILE" ]; then
   [ -r "$SSH_PUBKEY_FILE" ] || die "Cannot read $SSH_PUBKEY_FILE"
-  SSH_PUBKEY="$(tr -d '\r\n' < "$SSH_PUBKEY_FILE")"
+  # --ssh-pubkey-file may point at authorized_keys, which can hold several
+  # keys. Taking only the first non-empty line keeps the installer from
+  # collapsing the whole file into one giant invalid line (and appending it
+  # back, doubling authorized_keys on every update).
+  SSH_PUBKEY="$(awk 'NF { sub(/\r$/, ""); print; exit }' "$SSH_PUBKEY_FILE")"
 fi
 if [ -z "$SSH_PUBKEY" ] && [ -s "/home/${SSH_USER}/.ssh/authorized_keys" ]; then
   SSH_PUBKEY="$(head -1 "/home/${SSH_USER}/.ssh/authorized_keys")"

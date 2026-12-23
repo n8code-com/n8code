@@ -32,7 +32,7 @@ ASSUME_YES="${N8CODE_ASSUME_YES:-0}"
 UPDATE="${N8CODE_UPDATE:-0}"
 IMAGE_VERSION="${N8CODE_IMAGE_VERSION:-}"
 ENGINE_VERSION=""
-CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.sg.n8code.com}"
+CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.n8code.com}"
 CORE_ROOT="${N8CODE_CORE_ROOT:-/opt/n8code/core}"
 SITE_EDGE_PORT="${N8CODE_SITE_EDGE_PORT:-8090}"
 EDGE_CONTAINER="${N8CODE_EDGE_CONTAINER:-n8code-edge}"
@@ -159,27 +159,33 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# `api.n8code.com` was the pre-regional alias. Map it to the canonical API.
-CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.com}"
+# The retired `api.sg/eu/us` aliases all forwarded to the single master API.
+CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.sg.n8code.com/https:\/\/api.n8code.com}"
+CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.eu.n8code.com/https:\/\/api.n8code.com}"
+CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.us.n8code.com/https:\/\/api.n8code.com}"
 
 [ "$(id -u)" -eq 0 ] || die "Run as root (sudo)."
 # shellcheck disable=SC1091
 . /etc/os-release
 
 # On an update without an explicit feature list, preserve what the host
-# already has (host.env first, then detect existing shared containers).
+# already has. A host.env with N8CODE_FEATURES present (even an empty value for
+# core-only hosts) is authoritative; only a pre-feature host.env without the
+# key falls back to the legacy assumed set / container detection.
 if [ "$UPDATE" = "1" ] && [ "$FEATURES_SET" = "0" ]; then
   HOST_ENV_FILE="/etc/n8code/host.env"
+  FEATURES_SAVED=0
   if [ -f "$HOST_ENV_FILE" ]; then
-    SAVED_FEATURES="$(grep -E '^N8CODE_FEATURES=' "$HOST_ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
-    if [ -n "$SAVED_FEATURES" ]; then
-      FEATURES="$SAVED_FEATURES"
+    if grep -q '^N8CODE_FEATURES=' "$HOST_ENV_FILE" 2>/dev/null; then
+      FEATURES="$(grep -E '^N8CODE_FEATURES=' "$HOST_ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
+      FEATURES_SAVED=1
     elif grep -qE '^N8CODE_SITE_IMAGE=|^N8CODE_EDGE_MODE=' "$HOST_ENV_FILE" 2>/dev/null; then
       # Pre-feature hosts had display, Android and Sites (Incus) installed.
       FEATURES="sites,display,android"
+      FEATURES_SAVED=1
     fi
   fi
-  if [ -z "$FEATURES" ] && command -v docker >/dev/null 2>&1; then
+  if [ "$FEATURES_SAVED" = "0" ] && command -v docker >/dev/null 2>&1; then
     docker inspect n8code-display >/dev/null 2>&1 && FEATURES="${FEATURES:+$FEATURES,}display"
     docker inspect n8code-android-device >/dev/null 2>&1 && FEATURES="${FEATURES:+$FEATURES,}android"
   fi

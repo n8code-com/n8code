@@ -12,11 +12,14 @@
 # The token is created by the authenticated n8code app (Servers -> Add server).
 set -euo pipefail
 
-CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.sg.n8code.com}"
-# `api.n8code.com` was the pre-regional alias. Hosts enrolled before the split
-# still carry it in /etc/n8code/host.env; map it to the canonical Singapore API
-# so the next `n8code update` rewrites host.env and the alias can be removed.
-CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.com}"
+CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.n8code.com}"
+# The retired `api.sg/eu/us.n8code.com` aliases all forwarded to the single
+# master API; hosts enrolled before the cleanup may still carry one in
+# /etc/n8code/host.env. Map them to the canonical host so the next
+# `n8code update` rewrites host.env.
+CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.sg.n8code.com/https:\/\/api.n8code.com}"
+CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.eu.n8code.com/https:\/\/api.n8code.com}"
+CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.us.n8code.com/https:\/\/api.n8code.com}"
 TOKEN=""
 SERVER_NAME=""
 ADMIN_CIDR=""
@@ -75,6 +78,7 @@ usage() {
 Usage:
   n8code install --enroll TOKEN   Enroll and install this server
   n8code update                   Stage a new core release and switch it atomically
+  n8code update --features LIST   Apply an explicit shared-feature selection
   n8code update --rollback        Switch back to the previous core release and host config
   n8code uninstall                Remove everything n8code installed on this host
   n8code enable-updates           Allow the key-only host user to run updates
@@ -83,13 +87,19 @@ Usage:
 
 Install options:
   --enroll TOKEN          One-time enrollment token from the n8code app.
-  --control-plane URL     API base URL (default https://api.sg.n8code.com).
+  --control-plane URL     API base URL (default https://api.n8code.com).
   --name NAME             Server label override.
   --admin-cidr CIDR       Extra fail2ban allow-list CIDR.
   --features LIST         Shared features to enable: sites, display, android
                           (comma separated; default: none).
   --yes                   Skip the confirmation prompt.
   -h, --help              Show this help.
+
+Update options:
+  --scope host|image|all  Compatibility scope; Docker hosts run the core update.
+  --features LIST         Shared features: sites, display, android, or none.
+                          Pass none to remove all shared containers. Omitting
+                          the flag keeps the features recorded in host.env.
 
 One-line install:
   curl -fsSL https://get.n8code.com | sudo bash -s -- --enroll TOKEN
@@ -750,14 +760,14 @@ fetch_engine() {
 run_update() {
   # --scope and the legacy --host-only/--all flags are accepted for sudoers
   # compatibility; Docker hosts always run the same full in-place core update.
-  local rollback=0 _scope="" features_arg=""
+  local rollback=0 _scope="" features_arg="" features_set=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --rollback) rollback=1; shift ;;
       --scope) _scope="${2:-}"; shift 2 ;;
       --scope=*) _scope="${1#*=}"; shift ;;
-      --features) features_arg="${2:-}"; shift 2 ;;
-      --features=*) features_arg="${1#*=}"; shift ;;
+      --features) features_arg="${2:-}"; features_set=1; shift 2 ;;
+      --features=*) features_arg="${1#*=}"; features_set=1; shift ;;
       --host-only) _scope="host"; shift ;;
       --all) _scope="all"; shift ;;
       *) shift ;;
@@ -772,11 +782,19 @@ run_update() {
     . "$host_env"
   fi
   local features="$features_arg"
-  [ -n "$features" ] || features="${N8CODE_FEATURES:-$saved_features}"
+  # `--features ""` explicitly clears shared features; only an omitted flag
+  # falls back to the saved/installed selection.
+  if [ "$features_set" = "1" ]; then
+    [ -n "$features" ] || features="none"
+  else
+    features="${N8CODE_FEATURES:-$saved_features}"
+  fi
   local ssh_user="${N8CODE_SSH_USER:-${SUDO_USER:-n8code}}"
   local control_plane="${N8CODE_CONTROL_PLANE:-$CONTROL_PLANE}"
   control_plane="${control_plane%/}"
-  control_plane="${control_plane/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.com}"
+  control_plane="${control_plane/https:\/\/api.sg.n8code.com/https:\/\/api.n8code.com}"
+  control_plane="${control_plane/https:\/\/api.eu.n8code.com/https:\/\/api.n8code.com}"
+  control_plane="${control_plane/https:\/\/api.us.n8code.com/https:\/\/api.n8code.com}"
   local docker_runtime=0
   [ "${N8CODE_DOCKER_RUNTIME:-0}" = "1" ] && docker_runtime=1
   CORE_ROOT="${N8CODE_CORE_ROOT:-/opt/n8code/core}"

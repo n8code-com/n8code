@@ -338,14 +338,14 @@ fetch_engine() {
 run_update() {
   # --scope and the legacy --host-only/--all flags are accepted for sudoers
   # compatibility; Docker hosts always run the same full in-place core update.
-  local rollback=0 _scope="" features_arg=""
+  local rollback=0 _scope="" features_arg="" features_set=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --rollback) rollback=1; shift ;;
       --scope) _scope="${2:-}"; shift 2 ;;
       --scope=*) _scope="${1#*=}"; shift ;;
-      --features) features_arg="${2:-}"; shift 2 ;;
-      --features=*) features_arg="${1#*=}"; shift ;;
+      --features) features_arg="${2:-}"; features_set=1; shift 2 ;;
+      --features=*) features_arg="${1#*=}"; features_set=1; shift ;;
       --host-only) _scope="host"; shift ;;
       --all) _scope="all"; shift ;;
       *) shift ;;
@@ -360,11 +360,19 @@ run_update() {
     . "$host_env"
   fi
   local features="$features_arg"
-  [ -n "$features" ] || features="${N8CODE_FEATURES:-$saved_features}"
+  # `--features ""` explicitly clears shared features; only an omitted flag
+  # falls back to the saved/installed selection.
+  if [ "$features_set" = "1" ]; then
+    [ -n "$features" ] || features="none"
+  else
+    features="${N8CODE_FEATURES:-$saved_features}"
+  fi
   local ssh_user="${N8CODE_SSH_USER:-${SUDO_USER:-n8code}}"
   local control_plane="${N8CODE_CONTROL_PLANE:-$CONTROL_PLANE}"
   control_plane="${control_plane%/}"
-  control_plane="${control_plane/https:\/\/api.n8code.com/https:\/\/api.sg.n8code.com}"
+  control_plane="${control_plane/https:\/\/api.sg.n8code.com/https:\/\/api.n8code.com}"
+  control_plane="${control_plane/https:\/\/api.eu.n8code.com/https:\/\/api.n8code.com}"
+  control_plane="${control_plane/https:\/\/api.us.n8code.com/https:\/\/api.n8code.com}"
   local docker_runtime=0
   [ "${N8CODE_DOCKER_RUNTIME:-0}" = "1" ] && docker_runtime=1
   CORE_ROOT="${N8CODE_CORE_ROOT:-/opt/n8code/core}"
