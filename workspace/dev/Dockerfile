@@ -62,7 +62,8 @@ RUN curl --retry 5 --retry-delay 5 --retry-all-errors -fsSL "https://nodejs.org/
 # on top of the baseline. Its shims go first on PATH for every dev shell so an
 # installed bundle version wins over the baseline binary.
 RUN runuser -u dev -- bash -lc 'curl -fsSL https://mise.run | sh' >/dev/null 2>&1 || true
-RUN install -d -m 0755 -o dev -g dev /home/dev/.local/bin /home/dev/.config/php/conf.d
+RUN install -d -m 0755 -o dev -g dev /home/dev/.local /home/dev/.local/bin /home/dev/.local/share /home/dev/.local/state /home/dev/.config /home/dev/.config/php /home/dev/.config/php/conf.d \
+ && chown dev:dev /home/dev/.local /home/dev/.local/bin /home/dev/.local/share /home/dev/.local/state /home/dev/.config /home/dev/.config/php /home/dev/.config/php/conf.d
 RUN printf '%s\n' 'export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"' \
       > /etc/profile.d/n8code-mise.sh \
  && printf '%s\n' 'export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"' \

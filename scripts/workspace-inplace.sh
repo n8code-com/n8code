@@ -20,7 +20,7 @@
 set -u
 export DEBIAN_FRONTEND=noninteractive
 
-VERSION="${N8CODE_PROFILE_VERSION:-2026.12.15-persistent-config}"
+VERSION="${N8CODE_PROFILE_VERSION:-2026.12.26-dev-home-owner}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
 
@@ -156,12 +156,20 @@ if [ -f /home/dev/.config/n8code/git-credential.sh ] && [ ! -x /usr/local/bin/n8
   install -m 0755 /home/dev/.config/n8code/git-credential.sh /usr/local/bin/n8code-git-credential
 fi
 
+# GNU install -d applies owner/mode only to named leaf dirs. Name every home
+# config parent and chown explicitly so a root-run profile can never leave
+# /home/dev/.config or /home/dev/.local root-owned (OpenCode then fails with
+# EACCES mkdir /home/dev/.config/opencode).
+install -d -m 0755 -o dev -g dev /home/dev/.local /home/dev/.local/share /home/dev/.local/state /home/dev/.config /home/dev/.config/php /home/dev/.config/php/conf.d
+chown dev:dev /home/dev/.local /home/dev/.local/share /home/dev/.local/state /home/dev/.config /home/dev/.config/php /home/dev/.config/php/conf.d 2>/dev/null || true
+
 # Persistent PHP overrides: package php.ini defaults stay in the
 # (replaceable) rootfs and are reinstalled with the bundle; user settings
 # live on the persistent volume and are linked into every PHP scan dir,
 # so image rebuilds and bundle reinstalls keep them. Name files with a
 # 99- prefix so they win over package conf.d entries.
-install -d -m 0755 -o dev -g dev /home/dev/.config/php/conf.d
+install -d -m 0755 -o dev -g dev /home/dev/.config /home/dev/.config/php /home/dev/.config/php/conf.d
+chown dev:dev /home/dev/.config /home/dev/.config/php /home/dev/.config/php/conf.d 2>/dev/null || true
 for php_conf_d in /etc/php/*/conf.d /etc/php/*/fpm/conf.d /etc/php/*/cli/conf.d /etc/php/*/apache2/conf.d; do
   [ -d "$php_conf_d" ] || continue
   for php_ini in /home/dev/.config/php/conf.d/*.ini; do

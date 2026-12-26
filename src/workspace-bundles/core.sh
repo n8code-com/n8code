@@ -51,7 +51,23 @@ bundle_mise_tool() {
   ensure_mise || { log "mise is not available for $tool"; return 1; }
   log "installing $tool $wanted"
   if ! runuser -u dev -- env HOME=/home/dev MISE_YES=1 TOOL="$tool" TOOL_VERSION="$wanted" SHELL=/bin/bash bash -lc \
-    'if [ -d /opt/n8code/core/toolchains/mise ] && [ -x /opt/n8code/core/toolchains/bin/mise ]; then export MISE_DATA_DIR=/opt/n8code/core/toolchains/mise MISE_SHIMS_DIR=/home/dev/.local/share/mise/shims; MISE_BIN=/opt/n8code/core/toolchains/bin/mise; else MISE_BIN=/home/dev/.local/bin/mise; fi; export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; "$MISE_BIN" use -g "$TOOL@$TOOL_VERSION"' \
+    'if [ -d /opt/n8code/core/toolchains/mise ] && [ -x /opt/n8code/core/toolchains/bin/mise ]; then
+       # Shared core/toolchains is read-only in workspaces: validate that the
+       # host installed the version, update only the workspace global config,
+       # and rebuild home shims without touching core.
+       export MISE_DATA_DIR=/opt/n8code/core/toolchains/mise MISE_SHIMS_DIR=/home/dev/.local/share/mise/shims
+       MISE_BIN=/opt/n8code/core/toolchains/bin/mise
+       export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"
+       export MISE_TRUSTED_CONFIG_PATHS="$HOME/.config/mise"
+       cd "$HOME" || exit 1
+       "$MISE_BIN" install --dry-run-code "$TOOL@$TOOL_VERSION" >/dev/null 2>&1 || exit 1
+       "$MISE_BIN" config set -g "tools.$TOOL" "$TOOL_VERSION" || exit 1
+       "$MISE_BIN" reshim || exit 1
+     else
+       MISE_BIN=/home/dev/.local/bin/mise
+       export PATH="/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"
+       "$MISE_BIN" use -g "$TOOL@$TOOL_VERSION"
+     fi' \
     >/dev/null 2>&1; then
     log "mise failed to install $tool@$wanted"
     return 1
@@ -121,8 +137,10 @@ uninstall_mise_tool() {
   if [ -d /opt/n8code/core/toolchains/mise ] && [ -x /opt/n8code/core/toolchains/bin/mise ]; then
     # Shared core toolchains are cached on the host for every workspace;
     # uninstalling a bundle only removes this workspace's mise selection.
+    # Edit the home global config and rebuild home shims only; never write to
+    # the read-only shared core store.
     runuser -u dev -- env HOME=/home/dev TOOL="$tool" SHELL=/bin/bash bash -lc \
-      'export MISE_DATA_DIR=/opt/n8code/core/toolchains/mise MISE_SHIMS_DIR=/home/dev/.local/share/mise/shims; export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; /opt/n8code/core/toolchains/bin/mise use -g --remove "$TOOL" >/dev/null 2>&1 || true' \
+      'export MISE_DATA_DIR=/opt/n8code/core/toolchains/mise MISE_SHIMS_DIR=/home/dev/.local/share/mise/shims; export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local/share/mise/shims:/home/dev/.local/bin:$PATH"; export MISE_TRUSTED_CONFIG_PATHS="$HOME/.config/mise"; MISE_BIN=/opt/n8code/core/toolchains/bin/mise; cd "$HOME" || exit 0; "$MISE_BIN" config unset -g "tools.$TOOL" >/dev/null 2>&1 || true; "$MISE_BIN" reshim >/dev/null 2>&1 || true' \
       >/dev/null 2>&1 || true
     return 0
   fi

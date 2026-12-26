@@ -709,7 +709,8 @@ fetch_engine() {
   local required
   for required in \
     n8code install-host.sh \
-    scripts/n8code-core-setup.sh scripts/n8code-shared-containers.sh \
+    scripts/n8code-core-setup.sh scripts/n8code-php-toolchain.sh \
+    scripts/n8code-shared-containers.sh \
     scripts/n8code-sites.sh scripts/n8code-ui.sh \
     scripts/docker-host-setup.sh \
     scripts/n8code-android.sh scripts/n8code-android-binder.sh \
@@ -726,6 +727,7 @@ fetch_engine() {
   if ! bash -n "$staging/n8code" >/dev/null 2>&1 \
     || ! bash -n "$staging/install-host.sh" >/dev/null 2>&1 \
     || ! bash -n "$staging/scripts/n8code-core-setup.sh" >/dev/null 2>&1 \
+    || ! bash -n "$staging/scripts/n8code-php-toolchain.sh" >/dev/null 2>&1 \
     || ! bash -n "$staging/scripts/n8code-shared-containers.sh" >/dev/null 2>&1 \
     || ! bash -n "$staging/scripts/n8code-sites.sh" >/dev/null 2>&1 \
     || ! bash -n "$staging/scripts/n8code-ui.sh" >/dev/null 2>&1 \
