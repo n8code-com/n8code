@@ -19,17 +19,40 @@
  *     "headers": { "X-Frame-Options": "SAMEORIGIN" }
  *   }
  */
+import crypto from "node:crypto"
 import http from "node:http"
 import fs from "node:fs"
 import fsp from "node:fs/promises"
 import net from "node:net"
 import path from "node:path"
 import { pipeline } from "node:stream"
+import zlib from "node:zlib"
 
 const CONFIG_PATH = process.env.N8CODE_SITE_CONFIG || "/etc/n8code/site.json"
 const BIND_HOST = process.env.N8CODE_SITE_HOST || "0.0.0.0"
 const PORT = Number(process.env.N8CODE_SITE_PORT || 8080)
 const HEALTH_PATH = "/__n8code/health"
+const INSPECT_SCRIPT_PATH = process.env.N8CODE_INSPECT_SCRIPT || "/opt/n8code/site/inspect.js"
+const INSPECT_REPLAY_SCRIPT_PATH =
+  process.env.N8CODE_INSPECT_REPLAY_SCRIPT || "/opt/n8code/site/inspect-replay.js"
+const INSPECT_SCRIPT_URL = "/__n8code/i.js"
+const INSPECT_REPLAY_SCRIPT_URL = "/__n8code/r.js"
+const INSPECT_COLLECT_PATH = "/__n8code/i/c"
+const INSPECT_REPLAY_PATH = "/__n8code/i/r"
+const INSPECT_DRAIN_PATH = "/__n8code/internal/drain"
+const INSPECT_INGEST_PATH = "/api/sites/inspect/ingest"
+const INSPECT_WS_PATH = "/api/sites/inspect/stream"
+const MAX_INSPECT_BODY = 64 * 1024
+const MAX_INSPECT_EVENTS = 100
+const MAX_INJECT_BYTES = 1024 * 1024
+const MAX_REPLAY_BODY = 512 * 1024
+const MAX_REPLAY_EVENTS = 200
+const MAX_REPLAY_EVENT_BYTES = 520_000
+const REPLAY_QUEUE_MAX_BYTES = 2 * 1024 * 1024
+const INSPECT_FLUSH_MS = 10_000
+const INSPECT_QUEUE_MAX = 4000
+const VITAL_METRICS = new Set(["LCP", "INP", "CLS", "TTFB", "FCP"])
+const ERROR_KINDS = new Set(["js", "promise", "resource"])
 const MAX_CONFIG_BYTES = 1024 * 1024
 const MAX_RANGE_BYTES = 16 * 1024 * 1024
 const PROXY_TIMEOUT_MS = 30_000
@@ -78,6 +101,22 @@ const MIME = new Map([
 
 let config
 let startedAt = Date.now()
+let inspectScript = null
+let inspectReplayScript = null
+const inspectQueue = []
+let inspectTimer = null
+let inspectFlushing = false
+let inspectRetryAt = 0
+const replayQueue = []
+let replayQueueBytes = 0
+let replayTimer = null
+let replayFlushing = false
+let replayRetryAt = 0
+const replaySeqBySession = new Map()
+let liveSocket = null
+let liveReconnectTimer = null
+let liveBackoffMs = 5000
+let liveClosed = false
 
 function log(...args) {
   console.log(new Date().toISOString(), ...args)
@@ -111,6 +150,25 @@ function loadConfig() {
   const kind = parsed.kind === "service" ? "service" : "static"
   const siteId = typeof parsed.siteId === "string" ? parsed.siteId : ""
   if (!siteId) throw new Error("siteId is required")
+  const inspect = sanitizeInspect(parsed.inspect, siteId)
+  if (inspect) {
+    try {
+      const source = fs.readFileSync(INSPECT_SCRIPT_PATH, "utf8")
+      if (source.length > 0) inspectScript = source
+      else log(`inspect script ${INSPECT_SCRIPT_PATH} is empty; inspect disabled`)
+    } catch (error) {
+      log(`inspect enabled but ${INSPECT_SCRIPT_PATH} could not be read: ${error.message}`)
+    }
+    if (inspect.replay) {
+      try {
+        const source = fs.readFileSync(INSPECT_REPLAY_SCRIPT_PATH, "utf8")
+        if (source.length > 0) inspectReplayScript = source
+        else log(`replay script ${INSPECT_REPLAY_SCRIPT_PATH} is empty; replay disabled`)
+      } catch (error) {
+        log(`replay enabled but ${INSPECT_REPLAY_SCRIPT_PATH} could not be read: ${error.message}`)
+      }
+    }
+  }
   if (kind === "static") {
     const root = path.resolve(String(parsed.root || `${SITE_ROOT_PREFIX}/current`))
     if (!insideRoot(SITE_ROOT_PREFIX, root)) {
@@ -136,6 +194,7 @@ function loadConfig() {
       headers: sanitizeHeaders(parsed.headers),
       redirects: sanitizeRedirects(parsed.redirects),
       previews: sanitizePreviews(parsed.previews),
+      ...(inspect ? { inspect } : {}),
     }
   } else {
     const servicePort = Number(parsed.servicePort)
@@ -148,9 +207,28 @@ function loadConfig() {
       servicePort,
       headers: sanitizeHeaders(parsed.headers),
       redirects: sanitizeRedirects(parsed.redirects),
+      ...(inspect ? { inspect } : {}),
     }
   }
   log(`loaded ${kind} site ${siteId}`)
+}
+
+function sanitizeInspect(value, siteId) {
+  if (!value || typeof value !== "object" || value.enabled !== true) return undefined
+  const token = typeof value.token === "string" ? value.token.trim() : ""
+  const endpoint =
+    typeof value.endpoint === "string" && /^https?:\/\//i.test(value.endpoint)
+      ? value.endpoint.replace(/\/+$/, "")
+      : ""
+  if (!token || !endpoint) return undefined
+  return {
+    enabled: true,
+    siteId,
+    token,
+    endpoint,
+    consentRequired: value.consentRequired === true,
+    replay: value.replay === true,
+  }
 }
 
 function sanitizeRedirects(value) {
@@ -345,6 +423,538 @@ function parseRange(header, size) {
   return { start, end }
 }
 
+function inspectActive() {
+  return Boolean(config.inspect && inspectScript)
+}
+
+function injectInspect(html) {
+  if (!inspectActive()) return html
+  if (html.includes("data-n8code-i")) return html
+  const consent = config.inspect.consentRequired ? ' data-consent="1"' : ""
+  const replay = config.inspect.replay ? ' data-replay="1"' : ""
+  const tag = `<script src="${INSPECT_SCRIPT_URL}" defer data-n8code-i="1"${consent}${replay}></script>`
+  const lower = html.toLowerCase()
+  const bodyIndex = lower.lastIndexOf("</body>")
+  if (bodyIndex >= 0) return html.slice(0, bodyIndex) + tag + html.slice(bodyIndex)
+  const htmlIndex = lower.lastIndexOf("</html>")
+  if (htmlIndex >= 0) return html.slice(0, htmlIndex) + tag + html.slice(htmlIndex)
+  return html + tag
+}
+
+function sendInspectNotFound(res) {
+  res.statusCode = 404
+  res.setHeader("Content-Type", "text/plain; charset=utf-8")
+  res.setHeader("Cache-Control", "no-store")
+  res.end("Not found")
+}
+
+function handleInspectScript(res) {
+  if (!inspectActive()) return sendInspectNotFound(res)
+  res.statusCode = 200
+  res.setHeader("Content-Type", "text/javascript; charset=utf-8")
+  res.setHeader("Cache-Control", "public, max-age=300")
+  res.setHeader("Content-Length", Buffer.byteLength(inspectScript))
+  res.end(inspectScript)
+}
+
+function replayActive() {
+  return Boolean(inspectActive() && config.inspect.replay && inspectReplayScript)
+}
+
+function handleInspectReplayScript(res) {
+  if (!replayActive()) return sendInspectNotFound(res)
+  res.statusCode = 200
+  res.setHeader("Content-Type", "text/javascript; charset=utf-8")
+  res.setHeader("Cache-Control", "public, max-age=300")
+  res.setHeader("Content-Length", Buffer.byteLength(inspectReplayScript))
+  res.end(inspectReplayScript)
+}
+
+function classifyUserAgent(raw) {
+  const ua = String(raw || "")
+  const bot =
+    /bot\b|crawler|spider|slurp|bingpreview|facebookexternalhit|headlesschrome|lighthouse|pagespeed/i.test(
+      ua,
+    )
+  let device = "desktop"
+  if (/ipad|tablet/i.test(ua)) device = "tablet"
+  else if (/mobi|android|iphone|ipod|windows phone/i.test(ua)) device = "mobile"
+  let browser = "Other"
+  if (/edg\//i.test(ua)) browser = "Edge"
+  else if (/opr\/|opera/i.test(ua)) browser = "Opera"
+  else if (/firefox\/|fxios/i.test(ua)) browser = "Firefox"
+  else if (/chrome\/|crios/i.test(ua)) browser = "Chrome"
+  else if (/safari\//i.test(ua)) browser = "Safari"
+  return { device, browser, bot }
+}
+
+function readLimitedBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    let done = false
+    req.on("data", (chunk) => {
+      if (done) return
+      size += chunk.length
+      if (size > limit) {
+        done = true
+        reject(Object.assign(new Error("body too large"), { code: "TOO_LARGE" }))
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on("end", () => {
+      if (!done) resolve(Buffer.concat(chunks))
+    })
+    req.on("error", (error) => {
+      if (!done) reject(error)
+    })
+  })
+}
+
+function normalizeInspectPath(value) {
+  let raw = String(value || "/")
+  const cut = raw.search(/[?#]/)
+  if (cut >= 0) raw = raw.slice(0, cut)
+  if (!raw.startsWith("/")) raw = `/${raw}`
+  raw = raw.replace(/[\u0000-\u001f\u007f]/g, "")
+  return raw.slice(0, 255) || "/"
+}
+
+function inspectReferrer(raw, siteHost) {
+  const value = String(raw || "").trim()
+  if (!value) return "Direct"
+  try {
+    const url = new URL(value)
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "Direct"
+    const host = url.hostname.toLowerCase().replace(/\.$/, "")
+    if (!host) return "Direct"
+    if (siteHost && (host === siteHost || host.endsWith(`.${siteHost}`))) return "Direct"
+    return host.slice(0, 255)
+  } catch {
+    return "Direct"
+  }
+}
+
+function normalizeInspectText(value, max) {
+  return String(value || "")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .slice(0, max)
+}
+
+function inspectClientInfo(req) {
+  const ua = req.headers["user-agent"] || ""
+  const parsed = classifyUserAgent(ua)
+  const forwarded = String(req.headers["x-forwarded-for"] || "")
+  const ip = (forwarded.split(",")[0] || req.socket.remoteAddress || "").trim()
+  const day = new Date().toISOString().slice(0, 10)
+  const visitor = crypto
+    .createHash("sha256")
+    .update(`${config.inspect.token}|${day}|${ip}|${ua}`)
+    .digest("hex")
+    .slice(0, 32)
+  return { ...parsed, visitor }
+}
+
+async function handleInspectCollect(req, res) {
+  if (!inspectActive()) return sendInspectNotFound(res)
+  let body
+  try {
+    body = await readLimitedBody(req, MAX_INSPECT_BODY)
+  } catch (error) {
+    res.statusCode = error && error.code === "TOO_LARGE" ? 413 : 400
+    res.setHeader("Content-Type", "text/plain; charset=utf-8")
+    res.setHeader("Cache-Control", "no-store")
+    res.end("Bad request")
+    return
+  }
+  let payload
+  try {
+    payload = JSON.parse(body.toString("utf8"))
+  } catch {
+    payload = null
+  }
+  if (!payload || !Array.isArray(payload.events)) {
+    res.statusCode = 204
+    res.setHeader("Cache-Control", "no-store")
+    res.end()
+    return
+  }
+  const siteHost = hostHeader(req)
+  const client = inspectClientInfo(req)
+  if (!client.bot) {
+    const session = normalizeInspectText(payload.sid, 64)
+    const receivedAt = Date.now()
+    const events = []
+    for (const entry of payload.events.slice(0, MAX_INSPECT_EVENTS)) {
+      if (!entry || typeof entry !== "object") continue
+      if (entry.type === "pv") {
+        events.push({
+          type: "pageview",
+          t: receivedAt,
+          path: normalizeInspectPath(entry.path),
+          title: normalizeInspectText(entry.title, 200),
+          ref: inspectReferrer(entry.ref, siteHost),
+          device: client.device,
+          browser: client.browser,
+          visitor: client.visitor,
+          session,
+        })
+      } else if (entry.type === "err") {
+        const message = normalizeInspectText(entry.message, 500)
+        if (!message) continue
+        events.push({
+          type: "error",
+          t: receivedAt,
+          kind: ERROR_KINDS.has(entry.kind) ? entry.kind : "js",
+          message,
+          source: normalizeInspectText(entry.source, 500),
+          line: Math.max(0, Math.floor(Number(entry.line) || 0)),
+          col: Math.max(0, Math.floor(Number(entry.col) || 0)),
+          stack: normalizeInspectText(entry.stack, 2000),
+          path: normalizeInspectPath(entry.path),
+          device: client.device,
+          browser: client.browser,
+          visitor: client.visitor,
+        })
+      } else if (entry.type === "vital") {
+        const metric = String(entry.metric || "").toUpperCase()
+        const value = Number(entry.value)
+        if (!VITAL_METRICS.has(metric)) continue
+        if (!Number.isFinite(value) || value < 0 || value > 600000) continue
+        events.push({
+          type: "vital",
+          t: receivedAt,
+          metric,
+          value,
+          path: normalizeInspectPath(entry.path),
+          device: client.device,
+          browser: client.browser,
+          visitor: client.visitor,
+        })
+      }
+    }
+    if (events.length > 0) enqueueInspect(events)
+  }
+  res.statusCode = 204
+  res.setHeader("Cache-Control", "no-store")
+  res.end()
+}
+
+/**
+ * Internal queue drain for the control plane: when the runtime cannot reach
+ * the API (for example local dev where the API lives on the operator's
+ * machine), the API pulls queued events over the host SSH channel by running
+ * `docker exec … curl http://127.0.0.1:8080/__n8code/internal/drain`.
+ * Only loopback callers holding the site token are accepted.
+ */
+function handleInspectDrain(req, res) {
+  if (!inspectActive()) return sendInspectNotFound(res)
+  const remote = String(req.socket.remoteAddress || "")
+  const local =
+    remote === "127.0.0.1" ||
+    remote === "::1" ||
+    remote === "::ffff:127.0.0.1" ||
+    remote === ""
+  if (!local) {
+    res.statusCode = 403
+    res.setHeader("Content-Type", "text/plain; charset=utf-8")
+    res.end("Forbidden")
+    return
+  }
+  const token = String(req.headers["x-n8code-site-token"] || "")
+  if (token !== config.inspect.token) {
+    res.statusCode = 403
+    res.setHeader("Content-Type", "text/plain; charset=utf-8")
+    res.end("Forbidden")
+    return
+  }
+  const events = []
+  for (const event of inspectQueue.splice(0, 100)) events.push(event)
+  let bytes = 0
+  let taken = 0
+  while (taken < 60 && replayQueue.length > 0) {
+    const entry = replayQueue[0]
+    if (taken > 0 && bytes + entry.size > 800_000) break
+    replayQueue.shift()
+    replayQueueBytes = Math.max(0, replayQueueBytes - entry.size)
+    bytes += entry.size
+    events.push(entry.event)
+    taken += 1
+  }
+  const remaining = inspectQueue.length + replayQueue.length
+  const body = JSON.stringify({ siteId: config.siteId, events, remaining })
+  res.statusCode = 200
+  res.setHeader("Content-Type", "application/json; charset=utf-8")
+  res.setHeader("Cache-Control", "no-store")
+  res.setHeader("Content-Length", Buffer.byteLength(body))
+  res.end(body)
+}
+
+function sanitizeSessionId(value) {
+  const sid = String(value || "").trim()
+  return /^[A-Za-z0-9_-]{6,64}$/.test(sid) ? sid : ""
+}
+
+async function handleInspectReplayCollect(req, res) {
+  if (!replayActive()) return sendInspectNotFound(res)
+  let body
+  try {
+    body = await readLimitedBody(req, MAX_REPLAY_BODY)
+  } catch (error) {
+    res.statusCode = error && error.code === "TOO_LARGE" ? 413 : 400
+    res.setHeader("Content-Type", "text/plain; charset=utf-8")
+    res.setHeader("Cache-Control", "no-store")
+    res.end("Bad request")
+    return
+  }
+  let payload
+  try {
+    payload = JSON.parse(body.toString("utf8"))
+  } catch {
+    payload = null
+  }
+  const sid = sanitizeSessionId(payload && payload.sid)
+  if (!payload || !sid || !Array.isArray(payload.events)) {
+    res.statusCode = 204
+    res.setHeader("Cache-Control", "no-store")
+    res.end()
+    return
+  }
+  const client = inspectClientInfo(req)
+  if (!client.bot) {
+    const receivedAt = Date.now()
+    const path = normalizeInspectPath(payload.path)
+    const accepted = []
+    for (const raw of payload.events.slice(0, MAX_REPLAY_EVENTS)) {
+      if (!raw || typeof raw !== "object" || typeof raw.type !== "number") continue
+      let size = 0
+      try {
+        size = JSON.stringify(raw).length
+      } catch {
+        continue
+      }
+      if (size > MAX_REPLAY_EVENT_BYTES) continue
+      const seq = (replaySeqBySession.get(sid) ?? 0) + 1
+      replaySeqBySession.set(sid, seq)
+      accepted.push({
+        type: "replay",
+        t: receivedAt,
+        sid,
+        seq,
+        path,
+        device: client.device,
+        browser: client.browser,
+        visitor: client.visitor,
+        event: raw,
+      })
+    }
+    if (accepted.length > 0) {
+      enqueueReplay(accepted)
+      sendLiveReplay({
+        type: "replay",
+        sid,
+        path,
+        device: client.device,
+        browser: client.browser,
+        visitor: client.visitor,
+        events: accepted.map((entry) => entry.event),
+      })
+    }
+  }
+  res.statusCode = 204
+  res.setHeader("Cache-Control", "no-store")
+  res.end()
+}
+
+function enqueueReplay(events) {
+  for (const event of events) {
+    let size = 0
+    try {
+      size = JSON.stringify(event).length
+    } catch {
+      continue
+    }
+    replayQueue.push({ event, size })
+    replayQueueBytes += size
+  }
+  while (replayQueueBytes > REPLAY_QUEUE_MAX_BYTES && replayQueue.length > 1) {
+    const dropped = replayQueue.shift()
+    replayQueueBytes -= dropped.size
+  }
+  scheduleReplayFlush(3000)
+}
+
+function scheduleReplayFlush(delay) {
+  if (replayTimer || !config.inspect) return
+  replayTimer = setTimeout(() => {
+    replayTimer = null
+    void flushReplay()
+  }, delay)
+  if (typeof replayTimer.unref === "function") replayTimer.unref()
+}
+
+async function flushReplay() {
+  if (replayFlushing || !config.inspect || replayQueue.length === 0) return
+  const nowMs = Date.now()
+  if (nowMs < replayRetryAt) {
+    scheduleReplayFlush(Math.min(60_000, replayRetryAt - nowMs + 500))
+    return
+  }
+  replayFlushing = true
+  const batch = []
+  let bytes = 0
+  for (const entry of replayQueue) {
+    if (batch.length >= 80 || (batch.length > 0 && bytes + entry.size > 400_000)) break
+    batch.push(entry)
+    bytes += entry.size
+  }
+  try {
+    const response = await fetch(`${config.inspect.endpoint}${INSPECT_INGEST_PATH}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-n8code-site-token": config.inspect.token,
+      },
+      body: JSON.stringify({ siteId: config.siteId, events: batch.map((entry) => entry.event) }),
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (!response.ok) throw new Error(`ingest answered ${response.status}`)
+    replayQueue.splice(0, batch.length)
+    replayQueueBytes = Math.max(0, replayQueueBytes - bytes)
+    replayRetryAt = 0
+  } catch (error) {
+    replayRetryAt = Date.now() + 30_000
+    log(`replay flush failed: ${error.message}`)
+  } finally {
+    replayFlushing = false
+  }
+  if (replayQueue.length > 0) scheduleReplayFlush(replayQueueBytes > 400_000 ? 500 : 3000)
+}
+
+function inspectLiveSocketUrl() {
+  try {
+    const url = new URL(config.inspect.endpoint)
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
+    url.pathname = INSPECT_WS_PATH
+    url.search = `?token=${encodeURIComponent(config.inspect.token)}`
+    return url.toString()
+  } catch {
+    return ""
+  }
+}
+
+function scheduleInspectLiveReconnect() {
+  if (liveClosed || liveReconnectTimer || !replayActive()) return
+  if (typeof WebSocket === "undefined") return
+  liveReconnectTimer = setTimeout(() => {
+    liveReconnectTimer = null
+    connectInspectLive()
+  }, liveBackoffMs)
+  if (typeof liveReconnectTimer.unref === "function") liveReconnectTimer.unref()
+  liveBackoffMs = Math.min(30_000, Math.round(liveBackoffMs * 1.5))
+}
+
+function connectInspectLive() {
+  if (liveClosed || !replayActive() || typeof WebSocket === "undefined") return
+  if (liveSocket && (liveSocket.readyState === 0 || liveSocket.readyState === 1)) return
+  const url = inspectLiveSocketUrl()
+  if (!url) return
+  try {
+    const socket = new WebSocket(url)
+    liveSocket = socket
+    socket.addEventListener("open", () => {
+      liveBackoffMs = 5000
+    })
+    socket.addEventListener("close", () => {
+      if (liveSocket === socket) liveSocket = null
+      scheduleInspectLiveReconnect()
+    })
+    socket.addEventListener("error", () => {
+      try {
+        socket.close()
+      } catch {
+        // already closed
+      }
+    })
+  } catch {
+    scheduleInspectLiveReconnect()
+  }
+}
+
+function sendLiveReplay(message) {
+  if (!replayActive()) return
+  if (!liveSocket || liveSocket.readyState !== 1) {
+    connectInspectLive()
+    return
+  }
+  if (liveSocket.bufferedAmount > 1_500_000) return
+  try {
+    liveSocket.send(JSON.stringify(message))
+  } catch {
+    // Live is best-effort; the replay queue still uploads the session.
+  }
+}
+
+function enqueueInspect(events) {
+  for (const event of events) inspectQueue.push(event)
+  if (inspectQueue.length > INSPECT_QUEUE_MAX) {
+    inspectQueue.splice(0, inspectQueue.length - INSPECT_QUEUE_MAX)
+  }
+  scheduleInspectFlush(INSPECT_FLUSH_MS)
+}
+
+function scheduleInspectFlush(delay) {
+  if (inspectTimer || !inspectActive()) return
+  inspectTimer = setTimeout(() => {
+    inspectTimer = null
+    void flushInspect()
+  }, delay)
+  if (typeof inspectTimer.unref === "function") inspectTimer.unref()
+}
+
+async function flushInspect() {
+  if (inspectFlushing || !inspectActive() || inspectQueue.length === 0) return
+  const now = Date.now()
+  if (now < inspectRetryAt) {
+    scheduleInspectFlush(Math.min(60_000, inspectRetryAt - now + 500))
+    return
+  }
+  inspectFlushing = true
+  const batch = inspectQueue.slice(0, 100)
+  try {
+    const response = await fetch(`${config.inspect.endpoint}${INSPECT_INGEST_PATH}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-n8code-site-token": config.inspect.token,
+      },
+      body: JSON.stringify({ siteId: config.siteId, events: batch }),
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (!response.ok) throw new Error(`ingest answered ${response.status}`)
+    inspectQueue.splice(0, batch.length)
+    inspectRetryAt = 0
+  } catch (error) {
+    inspectRetryAt = Date.now() + 30_000
+    log(`inspect flush failed: ${error.message}`)
+  } finally {
+    inspectFlushing = false
+  }
+  if (inspectQueue.length > 0) {
+    scheduleInspectFlush(inspectQueue.length >= 100 ? 500 : INSPECT_FLUSH_MS)
+  }
+}
+
+function decodeHtmlBody(buffer, encoding) {
+  const value = String(encoding || "").trim().toLowerCase()
+  if (!value || value === "identity") return buffer
+  if (value === "gzip" || value === "x-gzip") return zlib.gunzipSync(buffer)
+  if (value === "deflate") return zlib.inflateSync(buffer)
+  if (value === "br") return zlib.brotliDecompressSync(buffer)
+  throw new Error(`unsupported content-encoding ${value}`)
+}
+
 async function serveFile(req, res, filePath, pathname, root = config.root, status = 200) {
   // Resolve the real path first and serve that exact path, so a symlink cannot
   // be swapped between the containment check and the read.
@@ -366,7 +976,14 @@ async function serveFile(req, res, filePath, pathname, root = config.root, statu
   }
   if (!stat.isFile()) return false
   const type = MIME.get(path.extname(filePath).toLowerCase()) || "application/octet-stream"
-  const tag = etag(stat)
+  const range = parseRange(req.headers.range, stat.size)
+  const canInject =
+    inspectActive() &&
+    type.startsWith("text/html") &&
+    !range &&
+    stat.size <= MAX_INJECT_BYTES &&
+    (status === 200 || status === 404)
+  const tag = canInject ? `${etag(stat)}-i` : etag(stat)
   res.setHeader("Content-Type", type)
   res.setHeader("Cache-Control", cacheControl(pathname, config.index, config.cachePreset))
   res.setHeader("ETag", tag)
@@ -378,7 +995,6 @@ async function serveFile(req, res, filePath, pathname, root = config.root, statu
     res.end()
     return true
   }
-  const range = parseRange(req.headers.range, stat.size)
   if (range) {
     res.statusCode = 206
     res.setHeader("Content-Range", `bytes ${range.start}-${range.end}/${stat.size}`)
@@ -393,6 +1009,24 @@ async function serveFile(req, res, filePath, pathname, root = config.root, statu
   }
   res.statusCode = status
   res.setHeader("Accept-Ranges", "bytes")
+  if (canInject) {
+    let injected
+    try {
+      const html = await fsp.readFile(realFile, "utf8")
+      injected = Buffer.from(injectInspect(html), "utf8")
+    } catch {
+      injected = null
+    }
+    if (injected) {
+      res.setHeader("Content-Length", injected.length)
+      if (req.method === "HEAD") {
+        res.end()
+        return true
+      }
+      res.end(injected)
+      return true
+    }
+  }
   res.setHeader("Content-Length", stat.size)
   if (req.method === "HEAD") {
     res.end()
@@ -467,6 +1101,67 @@ function proxyHeaders(req) {
   return headers
 }
 
+function handleServiceResponse(req, res, response) {
+  const status = response.statusCode || 502
+  const contentType = String(response.headers["content-type"] || "").toLowerCase()
+  const canInspect =
+    inspectActive() &&
+    req.method === "GET" &&
+    status !== 204 &&
+    status !== 304 &&
+    contentType.includes("text/html")
+  if (!canInspect) {
+    res.writeHead(status, response.headers)
+    pipeline(response, res, () => undefined)
+    return
+  }
+  const chunks = []
+  let size = 0
+  let overflow = false
+  const sendRaw = () => {
+    if (res.headersSent) return
+    res.writeHead(status, response.headers)
+    for (const chunk of chunks) res.write(chunk)
+    chunks.length = 0
+    response.pipe(res)
+  }
+  response.on("data", (chunk) => {
+    if (overflow) return
+    size += chunk.length
+    if (size > MAX_INJECT_BYTES) {
+      overflow = true
+      response.pause()
+      sendRaw()
+      return
+    }
+    chunks.push(chunk)
+  })
+  response.on("end", () => {
+    if (overflow || res.headersSent) return
+    const raw = Buffer.concat(chunks)
+    try {
+      const decoded = decodeHtmlBody(raw, response.headers["content-encoding"])
+      const body = Buffer.from(injectInspect(decoded.toString("utf8")), "utf8")
+      const headers = { ...response.headers }
+      delete headers["content-encoding"]
+      delete headers["transfer-encoding"]
+      delete headers["content-length"]
+      if (headers.etag) headers.etag = String(headers.etag).replace(/"$/, '-i"')
+      headers["content-length"] = String(body.length)
+      res.writeHead(status, headers)
+      res.end(body)
+    } catch (error) {
+      log(`inspect injection skipped: ${error.message}`)
+      res.writeHead(status, response.headers)
+      res.end(raw)
+    }
+  })
+  response.on("error", () => {
+    if (!res.headersSent) res.destroy()
+    else res.destroy()
+  })
+}
+
 function handleService(req, res) {
   const headers = proxyHeaders(req)
   const upstream = http.request(
@@ -479,8 +1174,7 @@ function handleService(req, res) {
       timeout: PROXY_TIMEOUT_MS,
     },
     (response) => {
-      res.writeHead(response.statusCode || 502, response.headers)
-      pipeline(response, res, () => undefined)
+      handleServiceResponse(req, res, response)
     },
   )
   upstream.on("timeout", () => upstream.destroy(new Error("upstream timeout")))
@@ -564,6 +1258,42 @@ const server = http.createServer((req, res) => {
     handleHealth(res)
     return
   }
+  const requestPath = String(req.url || "").split("?")[0]
+  if (requestPath === INSPECT_SCRIPT_URL && (req.method === "GET" || req.method === "HEAD")) {
+    handleInspectScript(res)
+    return
+  }
+  if (
+    requestPath === INSPECT_REPLAY_SCRIPT_URL &&
+    (req.method === "GET" || req.method === "HEAD")
+  ) {
+    handleInspectReplayScript(res)
+    return
+  }
+  if (requestPath === INSPECT_COLLECT_PATH && req.method === "POST") {
+    handleInspectCollect(req, res).catch((error) => {
+      log(`inspect collect failed: ${error.message}`)
+      if (!res.headersSent) {
+        res.statusCode = 500
+        res.end()
+      }
+    })
+    return
+  }
+  if (requestPath === INSPECT_REPLAY_PATH && req.method === "POST") {
+    handleInspectReplayCollect(req, res).catch((error) => {
+      log(`inspect replay collect failed: ${error.message}`)
+      if (!res.headersSent) {
+        res.statusCode = 500
+        res.end()
+      }
+    })
+    return
+  }
+  if (requestPath === INSPECT_DRAIN_PATH && req.method === "POST") {
+    handleInspectDrain(req, res)
+    return
+  }
   if (config.redirects && config.redirects.length > 0) {
     const redirect = matchRedirect(req, config.redirects)
     if (redirect) {
@@ -588,6 +1318,17 @@ server.keepAliveTimeout = 65_000
 
 function shutdown(signal) {
   log(`${signal}; shutting down`)
+  liveClosed = true
+  if (liveReconnectTimer) clearTimeout(liveReconnectTimer)
+  if (liveSocket) {
+    try {
+      liveSocket.close()
+    } catch {
+      // already closed
+    }
+  }
+  void flushInspect()
+  void flushReplay()
   server.close(() => process.exit(0))
   setTimeout(() => process.exit(0), 5_000).unref()
 }
@@ -604,4 +1345,5 @@ try {
 server.listen(PORT, BIND_HOST, () => {
   startedAt = Date.now()
   log(`listening on ${BIND_HOST}:${PORT} (${config.kind})`)
+  if (replayActive()) connectInspectLive()
 })

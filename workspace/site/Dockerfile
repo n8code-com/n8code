@@ -53,12 +53,14 @@ RUN groupadd --system n8code \
  && install -d -m 0755 -o n8code -g n8code /var/lib/n8code /srv/n8code-site /srv/n8code-site/deployments
 
 COPY site/server.mjs /opt/n8code/site/server.mjs
+COPY site/inspect.js /opt/n8code/site/inspect.js
+COPY site/inspect-replay.js /opt/n8code/site/inspect-replay.js
 COPY edge/router.mjs /opt/n8code/edge/router.mjs
 COPY edge/Caddyfile /etc/caddy/Caddyfile
 COPY site/init.sh /usr/local/bin/n8code-site-init
 
 RUN chmod 0755 /usr/local/bin/n8code-site-init \
- && chmod 0644 /opt/n8code/site/server.mjs /opt/n8code/edge/router.mjs /etc/caddy/Caddyfile \
+ && chmod 0644 /opt/n8code/site/server.mjs /opt/n8code/site/inspect.js /opt/n8code/site/inspect-replay.js /opt/n8code/edge/router.mjs /etc/caddy/Caddyfile \
  && (corepack enable 2>/dev/null || true)
 
 EXPOSE 80 443 8080 8081
