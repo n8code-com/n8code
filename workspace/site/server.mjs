@@ -512,12 +512,21 @@ function readLimitedBody(req, limit) {
   })
 }
 
+function replaceControlChars(value, replacement) {
+  let cleaned = ""
+  for (const char of value) {
+    const code = char.charCodeAt(0)
+    cleaned += code <= 0x1f || code === 0x7f ? replacement : char
+  }
+  return cleaned
+}
+
 function normalizeInspectPath(value) {
   let raw = String(value || "/")
   const cut = raw.search(/[?#]/)
   if (cut >= 0) raw = raw.slice(0, cut)
   if (!raw.startsWith("/")) raw = `/${raw}`
-  raw = raw.replace(/[\u0000-\u001f\u007f]/g, "")
+  raw = replaceControlChars(raw, "")
   return raw.slice(0, 255) || "/"
 }
 
@@ -537,9 +546,7 @@ function inspectReferrer(raw, siteHost) {
 }
 
 function normalizeInspectText(value, max) {
-  return String(value || "")
-    .replace(/[\u0000-\u001f\u007f]/g, " ")
-    .slice(0, max)
+  return replaceControlChars(String(value || ""), " ").slice(0, max)
 }
 
 function inspectClientInfo(req) {
@@ -714,7 +721,7 @@ async function handleInspectReplayCollect(req, res) {
   } catch {
     payload = null
   }
-  const sid = sanitizeSessionId(payload && payload.sid)
+  const sid = sanitizeSessionId(payload?.sid)
   if (!payload || !sid || !Array.isArray(payload.events)) {
     res.statusCode = 204
     res.setHeader("Cache-Control", "no-store")
@@ -884,7 +891,7 @@ function connectInspectLive() {
 
 function sendLiveReplay(message) {
   if (!replayActive()) return
-  if (!liveSocket || liveSocket.readyState !== 1) {
+  if (liveSocket?.readyState !== 1) {
     connectInspectLive()
     return
   }

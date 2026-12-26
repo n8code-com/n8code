@@ -1,7 +1,7 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "files": {
-    "includes": ["src/**", "workspace/**", "tests/**", "scripts/**"]
+    "includes": ["src/**", "workspace/**", "tests/**", "scripts/**", "!workspace/site/inspect-replay.js"]
   },
   "formatter": {
     "enabled": false,
@@ -30,6 +30,21 @@
           "correctness": {
             "noUnusedImports": "off",
             "noUnusedVariables": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["workspace/site/inspect.js"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noArguments": "off",
+            "useArrowFunction": "off",
+            "useOptionalChain": "off"
+          },
+          "style": {
+            "useTemplate": "off"
           }
         }
       }

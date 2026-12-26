@@ -8,8 +8,9 @@
  */
 (function () {
   var script = document.currentScript
+  var tags
   if (!script) {
-    var tags = document.querySelectorAll("script[data-n8code-i]")
+    tags = document.querySelectorAll("script[data-n8code-i]")
     script = tags[tags.length - 1]
   }
   if (!script || window.__n8codeInspectLoaded) return
@@ -27,14 +28,14 @@
 
   try {
     sid = sessionStorage.getItem("__n8code_sid") || ""
-  } catch (error) {
+  } catch (_error) {
     sid = ""
   }
   if (!sid) {
     sid = Math.random().toString(36).slice(2, 10) + Date.now().toString(36)
     try {
       sessionStorage.setItem("__n8code_sid", sid)
-    } catch (error) {
+    } catch (_error) {
       // Storage may be blocked; the session id just stays in memory.
     }
   }
@@ -53,7 +54,7 @@
       ) {
         return
       }
-    } catch (error) {
+    } catch (_error) {
       // Fall through to fetch.
     }
     try {
@@ -64,7 +65,7 @@
         credentials: "omit",
         keepalive: true,
       }).catch(function () {})
-    } catch (error) {
+    } catch (_error) {
       // Ignore network failures; telemetry is best-effort.
     }
   }
@@ -146,8 +147,9 @@
       "error",
       function (event) {
         var target = event.target
+        var url = ""
         if (target && target !== window && (target.src || target.href)) {
-          var url = String(target.src || target.href)
+          url = String(target.src || target.href)
           reportError(
             "resource",
             String(target.tagName || "resource") + " failed to load: " + url.slice(0, 300),
@@ -183,15 +185,16 @@
   var vitals = { LCP: 0, FCP: 0, CLS: 0, INP: 0, TTFB: -1 }
 
   function observeVitals() {
+    var nav
     try {
-      var nav =
+      nav =
         window.performance &&
         performance.getEntriesByType &&
         performance.getEntriesByType("navigation")[0]
       if (nav && nav.responseStart > 0) {
         vitals.TTFB = Math.max(0, Math.round(nav.responseStart - nav.startTime))
       }
-    } catch (error) {
+    } catch (_error) {
       // Navigation timing unavailable.
     }
     try {
@@ -202,7 +205,8 @@
       }).observe({ type: "largest-contentful-paint", buffered: true })
       new PerformanceObserver(function (list) {
         var entries = list.getEntries()
-        for (var i = 0; i < entries.length; i += 1) {
+        var i
+        for (i = 0; i < entries.length; i += 1) {
           if (entries[i].name === "first-contentful-paint") {
             vitals.FCP = Math.round(entries[i].startTime)
           }
@@ -210,24 +214,27 @@
       }).observe({ type: "paint", buffered: true })
       new PerformanceObserver(function (list) {
         var entries = list.getEntries()
-        for (var i = 0; i < entries.length; i += 1) {
+        var i
+        for (i = 0; i < entries.length; i += 1) {
           if (!entries[i].hadRecentInput) vitals.CLS += entries[i].value
         }
       }).observe({ type: "layout-shift", buffered: true })
       try {
         new PerformanceObserver(function (list) {
           var entries = list.getEntries()
-          for (var i = 0; i < entries.length; i += 1) {
-            var duration = entries[i].duration || 0
+          var i
+          var duration
+          for (i = 0; i < entries.length; i += 1) {
+            duration = entries[i].duration || 0
             if (entries[i].interactionId && duration > vitals.INP) {
               vitals.INP = Math.round(duration)
             }
           }
         }).observe({ type: "event", buffered: true, durationThreshold: 40 })
-      } catch (error) {
+      } catch (_error) {
         // Event Timing unavailable.
       }
-    } catch (error) {
+    } catch (_error) {
       // PerformanceObserver unavailable.
     }
   }
@@ -290,7 +297,7 @@
       ) {
         return
       }
-    } catch (error) {
+    } catch (_error) {
       // Fall through to fetch.
     }
     try {
@@ -300,7 +307,7 @@
         headers: { "content-type": "text/plain;charset=UTF-8" },
         credentials: "omit",
       }).catch(function () {})
-    } catch (error) {
+    } catch (_error) {
       // Best-effort replay upload.
     }
   }
@@ -325,7 +332,7 @@
           var size = 1000
           try {
             size = JSON.stringify(event).length
-          } catch (error) {
+          } catch (_error) {
             size = 1000
           }
           if (size > 500000) return
@@ -343,7 +350,7 @@
         inlineStylesheet: true,
         sampling: { mousemove: 50, mouselag: 500, scroll: 150, media: 800, input: "last" },
       })
-    } catch (error) {
+    } catch (_error) {
       replayStarted = false
     }
   }
@@ -383,19 +390,19 @@
   }
 
   function installNavigationHooks() {
-    try {
-      var wrap = function (name) {
-        var original = history[name]
-        if (typeof original !== "function") return
-        history[name] = function () {
-          var result = original.apply(this, arguments)
-          setTimeout(onRouteChange, 0)
-          return result
-        }
+    var wrap = function (name) {
+      var original = history[name]
+      if (typeof original !== "function") return
+      history[name] = function () {
+        var result = original.apply(this, arguments)
+        setTimeout(onRouteChange, 0)
+        return result
       }
+    }
+    try {
       wrap("pushState")
       wrap("replaceState")
-    } catch (error) {
+    } catch (_error) {
       // History may be non-writable in exotic embeds.
     }
     window.addEventListener("popstate", function () {
