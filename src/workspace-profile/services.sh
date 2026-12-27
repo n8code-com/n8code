@@ -27,7 +27,7 @@ SERVICES=(
 systemctl disable --now "${SERVICES[@]}" 2>/dev/null || true
 systemctl disable --now cups.socket avahi-daemon.socket 2>/dev/null || true
 # Mask the socket/D-Bus-activated services so they cannot come back on demand.
-# systemd-networkd owns eth0 in the Incus workspace; NetworkManager is
+# systemd-networkd owns eth0 in the Docker workspace; NetworkManager is
 # unmanaged and unnecessary. Unmask if printing, mDNS or a desktop disk UI is
 # needed again.
 systemctl mask cups.service cups.socket cups-browsed.service \

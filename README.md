@@ -38,8 +38,11 @@ package counter; plain logs when not attached to a TTY) and:
   `scripts/docker-host-setup.sh`);
 - probes Ubuntu apt mirrors and picks the fastest valid one
   (`scripts/n8code-mirrors.sh`, cached in `/etc/n8code/mirror.env`);
-- creates or tops up a persistent host swapfile shared by Docker containers
-  (`scripts/swap-setup.sh`);
+- configures one persistent host-shared swap pool (`scripts/swap-setup.sh`):
+  one `/swapfile.n8code` sized to the server's swap target (default half of
+  RAM, clamped 2–8 GiB) plus a compressed zram tier when the kernel supports
+  it; every workspace container shares this host swap, never a per-workspace
+  swapfile;
 - installs n8code core at `/opt/n8code/core` (staged releases + shared
   `toolchains/` mounted read-only into workspaces);
 - creates the key-only `n8code` user, configures fail2ban and enables
@@ -52,9 +55,9 @@ package counter; plain logs when not attached to a TTY) and:
     `n8code-edge` container (Caddy + router) on the `n8code-sites` network;
 - enrolls the host with the control plane and installs `/usr/local/bin/n8code`.
 
-Incus is not installed on workspace hosts. User workspace containers
-(`n8code-ws-*`) and their volumes are never stopped, restarted or replaced by
-an update.
+Every workspace host is Docker-only: there is no legacy container runtime to
+install or configure. User workspace containers (`n8code-ws-*`) and their
+volumes are never stopped, restarted or replaced by an update.
 
 ## Where things live on a host
 
@@ -65,7 +68,10 @@ an update.
 | `/opt/n8code/core` | Staged engine releases and shared `toolchains/` |
 | `/var/lib/n8code` | Install log and restore points |
 | `/var/lib/docker` | Docker workspace runtime: images, containers, volumes, CRIU checkpoints |
-| `/swapfile` (or `/swapfile.n8code*`) | Persistent host swap shared by host services and containers |
+| `/swapfile.n8code` | One persistent host swapfile shared by host services and every container (plus optional zram) |
+| `/etc/systemd/system/n8code-zram.service` | Compressed RAM swap (zram) unit when the kernel supports it |
+| `/usr/local/lib/n8code/n8code-zram-setup.sh` | zram device setup helper |
+| `/etc/n8code/swap.env` | Effective swap target (`N8CODE_SWAP_GB`) and zram state (`N8CODE_ZRAM`) |
 | `/etc/systemd/system/n8code-*.service` | Host and workspace units |
 
 Workspace files live in the Docker home volume `n8code-ws-<id>-home`.
@@ -216,6 +222,7 @@ See [SECURITY.md](SECURITY.md) for reporting.
 ```bash
 sudo ./install-host.sh \
   --features sites,display,android \
+  --swap-gb 4 \
   --ssh-pubkey-file /root/n8code.pub \
   --admin-cidr 203.0.113.0/24
 ```

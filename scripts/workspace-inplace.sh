@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # N8code workspace in-place profile update.
 #
-# Phase 1 (conservative): one KasmVNC desktop, no Incus agent, no printing,
-# mDNS, crash reporting, unattended upgrades or desktop-indexing extras.
+# Phase 1 (conservative): one KasmVNC desktop, no printing, mDNS, crash
+# reporting, unattended upgrades or desktop-indexing extras.
 # Agent CLIs are installed on demand from official sources, so the image only
 # carries the package managers (npm, pipx, uv) and no agent binary.
 # Idempotent; safe to run on an existing workspace while the desktop is up.
@@ -20,7 +20,7 @@
 set -u
 export DEBIAN_FRONTEND=noninteractive
 
-VERSION="${N8CODE_PROFILE_VERSION:-2026.12.26-dev-home-owner}"
+VERSION="${N8CODE_PROFILE_VERSION:-2026.12.27-server-core-toolchains}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
 
@@ -304,7 +304,7 @@ install -d -m 0755 /etc/kasmvnc
 cat > /etc/kasmvnc/kasmvnc.yaml <<'N8CODE_EMBED_2'
 network:
   protocol: http
-  # The container's network is private (Incus bridge); the host reaches this
+  # The container's network is private (Docker network); the host reaches this
   # port through the SSH tunnel. Binding loopback would make the tunnel fail.
   interface: 0.0.0.0
   websocket_port: 6080
@@ -1053,7 +1053,7 @@ SERVICES=(
 systemctl disable --now "${SERVICES[@]}" 2>/dev/null || true
 systemctl disable --now cups.socket avahi-daemon.socket 2>/dev/null || true
 # Mask the socket/D-Bus-activated services so they cannot come back on demand.
-# systemd-networkd owns eth0 in the Incus workspace; NetworkManager is
+# systemd-networkd owns eth0 in the Docker workspace; NetworkManager is
 # unmanaged and unnecessary. Unmask if printing, mDNS or a desktop disk UI is
 # needed again.
 systemctl mask cups.service cups.socket cups-browsed.service \
@@ -1141,6 +1141,10 @@ fi
 N8CODE_PATH
     chown dev:dev /home/dev/.bashrc
   fi
+fi
+# Apply the server-level shared toolchain manifest when core is mounted.
+if [ -f /opt/n8code/core/current/scripts/workspace-bundles.sh ]; then
+  bash /opt/n8code/core/current/scripts/workspace-bundles.sh --server-toolchains >/dev/null 2>&1 || true
 fi
 # ---------------------------------------------------------------------------
 # Record the profile version and install this script for future bootstraps

@@ -13,6 +13,7 @@ esac
 
 ASSUME_YES=0
 FEATURES=""
+SWAP_GB=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --enroll|--token) TOKEN="${2:-}"; shift 2 ;;
@@ -25,6 +26,8 @@ while [ $# -gt 0 ]; do
     --admin-cidr=*) ADMIN_CIDR="${1#*=}"; shift ;;
     --features) FEATURES="${2:-}"; shift 2 ;;
     --features=*) FEATURES="${1#*=}"; shift ;;
+    --swap-gb) SWAP_GB="${2:-}"; shift 2 ;;
+    --swap-gb=*) SWAP_GB="${1#*=}"; shift ;;
     --with-sites) FEATURES="${FEATURES:+$FEATURES,}sites"; shift ;;
     --with-display) FEATURES="${FEATURES:+$FEATURES,}display"; shift ;;
     --with-android) FEATURES="${FEATURES:+$FEATURES,}android"; shift ;;
@@ -58,6 +61,9 @@ normalize_features() {
   printf '%s' "$out" | tr ',' '\n' | LC_ALL=C sort -u | paste -sd, -
 }
 FEATURES="$(normalize_features "$FEATURES")"
+if [ -n "$SWAP_GB" ] && ! [[ "$SWAP_GB" =~ ^[0-9]+$ ]]; then
+  die "Invalid --swap-gb value '${SWAP_GB}' (use an integer number of GiB, 0 to disable)"
+fi
 
 FAILURE_REPORTED=0
 UI_FINISHED=0
@@ -147,12 +153,18 @@ if [ "${DISK_FREE_GB:-0}" -lt 10 ] 2>/dev/null; then
 fi
 
 if [ "$ASSUME_YES" != "1" ] && [ -t 0 ]; then
+  if [ -n "$SWAP_GB" ]; then
+    SWAP_SUMMARY="${SWAP_GB} GiB shared by all workspaces"
+  else
+    SWAP_SUMMARY="automatic (half of RAM, 2-8 GiB, shared by all workspaces)"
+  fi
   cat <<EOF
 
 This will:
   - install the Docker workspace runtime (docker 27.x + CRIU) and n8code core,
   - create the key-only n8code SSH user and SSH protection,
   - enable shared features: ${FEATURES:-none},
+  - configure shared host swap: ${SWAP_SUMMARY},
   - enroll this server (${HOST_NAME} / ${HOST_IP}) in the fleet.
 
 EOF
@@ -228,6 +240,9 @@ INSTALL_ARGS=(--ssh-pubkey-file "$KEY_PATH" --ssh-user n8code --yes
   --engine-dir "$ENGINE_DIR"
   --control-plane "$CONTROL_PLANE"
   --features "$FEATURES")
+if [ -n "$SWAP_GB" ]; then
+  INSTALL_ARGS+=(--swap-gb "$SWAP_GB")
+fi
 if [ -n "$ADMIN_CIDR" ]; then
   INSTALL_ARGS+=(--admin-cidr "$ADMIN_CIDR")
 fi

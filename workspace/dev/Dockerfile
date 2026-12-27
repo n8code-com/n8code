@@ -1,8 +1,8 @@
 # Dev workspace container image for the Docker runtime.
 #
-# The platform Incus instance runs this image as one container per
-# workspace: the user's terminal, agent and dev servers live here, and
-# suspend is a CRIU checkpoint of the whole container. Built on the
+# The host Docker runtime runs this image as one container per workspace:
+# the user's terminal, agent and dev servers live here, and suspend is a
+# CRIU checkpoint of the whole container. Built on the
 # customer's own host from the official Ubuntu base (never shipped as a
 # prebuilt blob).
 FROM ubuntu:24.04
@@ -88,8 +88,8 @@ RUN printf '%s\n' 'export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local
       > /etc/profile.d/n8code-core.sh \
  && chmod 0644 /etc/profile.d/n8code-core.sh
 
-# sshd listens on 22 (the relay's ssh tunnel target, same as the Incus
-# workspace sshd) and 12222 (the direct workspace transport port).
+# sshd listens on 22 (the relay's ssh tunnel target) and 12222 (the direct
+# workspace transport port).
 RUN printf '%s\n' \
       'Port 22' \
       'Port 12222' \

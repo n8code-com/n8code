@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Bake the Android SDK, emulator and one AVD into a N8code workspace image.
 #
-# Run as root inside a temporary container created from the current image, then
-# publish the container (see infra/incus/README.md). This is intentionally a
-# separate script: scripts/workspace-inplace.sh runs on every workspace start
-# and must stay cheap.
+# Run as root inside a temporary Docker container created from the current
+# image. This is intentionally a separate script: scripts/workspace-inplace.sh
+# runs on every workspace start and must stay cheap.
 #
 # The x86_64 system image only runs with hardware acceleration through
 # /dev/kvm. Hosts without nested virtualization (the current Contabo VPS) can

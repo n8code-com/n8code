@@ -7,7 +7,7 @@
 # runs the shared phar with that PHP. No PHP package is installed into the
 # workspace rootfs on this path.
 #
-# Legacy Incus/no-core images keep the ondrej apt fallback below.
+# Older workspace images without n8code core keep the ondrej apt fallback below.
 
 php_packages() {
   local version="$1"
@@ -72,7 +72,7 @@ N8CODE_COMPOSER
     return 0
   fi
 
-  # Legacy fallback for non-core/Incus images.
+  # Legacy fallback for older images without n8code core.
   if is_installed "$selection" && [ "$(php_current)" = "$version" ]; then
     return 0
   fi

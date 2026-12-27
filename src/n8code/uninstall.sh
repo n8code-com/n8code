@@ -1,8 +1,8 @@
 run_uninstall() {
-  local force=0 purge_packages=0 detached=0
+  local purge_packages=0 detached=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --force) force=1; shift ;;
+      --force) shift ;;
       --purge-packages) purge_packages=1; shift ;;
       --detached) detached=1; shift ;;
       --yes|-y) ASSUME_YES=1; shift ;;
@@ -14,40 +14,24 @@ run_uninstall() {
 
   local host_env
   host_env="$(find_host_env)"
-  local image_name="n8code" legacy_image_name="n8code-workspace"
-  local profile_name="n8code-ws" pool_name="fast" pool_path="/var/lib/incus/fast.img"
   local ssh_user="n8code" edge_container="n8code-edge"
-  local site_image="n8code-site" site_profile="n8code-site"
+  local site_image="n8code-site"
   if [ ! -f "$host_env" ]; then
     warn "No host.env found; assuming the default n8code names."
   else
     # host.env is root-owned 0644; source it instead of parsing lines so
     # quoted values written by the installer round-trip correctly.
-    local saved_image="${N8CODE_IMAGE:-}" saved_profile="${N8CODE_PROFILE:-}"
-    local saved_pool="${N8CODE_POOL:-}" saved_pool_path="${N8CODE_POOL_PATH:-}"
     local saved_user="${N8CODE_SSH_USER:-}" saved_edge="${N8CODE_EDGE_CONTAINER:-}"
-    local saved_site_image="${N8CODE_SITE_IMAGE:-}" saved_site_profile="${N8CODE_SITE_PROFILE:-}"
+    local saved_site_image="${N8CODE_SITE_IMAGE:-}"
     # shellcheck disable=SC1090
     . "$host_env"
-    image_name="${N8CODE_IMAGE:-$saved_image}"
-    profile_name="${N8CODE_PROFILE:-$saved_profile}"
-    pool_name="${N8CODE_POOL:-$saved_pool}"
-    pool_path="${N8CODE_POOL_PATH:-$saved_pool_path}"
     ssh_user="${N8CODE_SSH_USER:-$saved_user}"
     edge_container="${N8CODE_EDGE_CONTAINER:-$saved_edge}"
     site_image="${N8CODE_SITE_IMAGE:-$saved_site_image}"
-    site_profile="${N8CODE_SITE_PROFILE:-$saved_site_profile}"
   fi
-  image_name="${image_name:-n8code}"
-  profile_name="${profile_name:-n8code-ws}"
-  pool_name="${pool_name:-fast}"
-  pool_path="${pool_path:-/var/lib/incus/fast.img}"
   ssh_user="${ssh_user:-n8code}"
   edge_container="${edge_container:-n8code-edge}"
   site_image="${site_image:-n8code-site}"
-  site_profile="${site_profile:-n8code-site}"
-
-  command -v incus >/dev/null 2>&1 || warn "Incus is not installed; only host files are removed."
 
   # Docker workspace runtime (host dockerd). Only n8code-created objects are
   # touched; the control plane container (n8code-cp*) and any unrelated
@@ -59,7 +43,7 @@ run_uninstall() {
     while IFS= read -r docker_candidate; do
       [ -n "$docker_candidate" ] || continue
       case "$docker_candidate" in n8code-cp*) continue ;; esac
-      case "$docker_candidate" in n8code-*) docker_containers+=("$docker_candidate") ;; esac
+      case "$docker_candidate" in n8code-*|site-*) docker_containers+=("$docker_candidate") ;; esac
     done < <(docker ps -a --format '{{.Names}}' 2>/dev/null || true)
     while IFS= read -r docker_candidate; do
       [ -n "$docker_candidate" ] || continue
@@ -71,44 +55,13 @@ run_uninstall() {
     done < <(docker volume ls --format '{{.Name}}' 2>/dev/null || true)
   fi
 
-  # Only remove containers n8code created: workspace (ws-*), site (site-*), the
-  # per-host edge, and legacy pre-rename containers. Never touch unrelated
-  # containers on the host, and never touch the control plane container
-  # (n8code-cp*) that can share the host with workspaces.
-  is_n8code_container() {
-    local name="$1"
-    case "$name" in
-      n8code-cp*) return 1 ;;
-      ws-*|site-*|cloud9-*) return 0 ;;
-      "$edge_container"|n8code-edge) return 0 ;;
-      *) return 1 ;;
-    esac
-  }
-  local containers=()
-  local candidate
-  if command -v incus >/dev/null 2>&1; then
-    while IFS= read -r candidate; do
-      [ -n "$candidate" ] || continue
-      is_n8code_container "$candidate" && containers+=("$candidate")
-    done < <(incus list --all-projects --format csv -c n 2>/dev/null | cut -d, -f1 || true)
-  fi
-  if [ "${#containers[@]}" -gt 0 ] && [ "$force" != "1" ]; then
-    warn "These n8code containers still exist:"
-    printf '  %s\n' "${containers[@]}" >&2
-    die "Delete them first, or re-run with --force to delete them with n8code."
-  fi
-
   log "This host teardown will remove:"
   [ -f "$host_env" ] && echo "  host config      ${host_env}"
-  echo "  containers       ${containers[*]:-none}"
-  echo "  images           ${image_name}, ${site_image}, ${legacy_image_name}"
-  echo "  profiles         ${profile_name}, ${site_profile}, cloud9-ws"
-  echo "  storage pool     ${pool_name} (${pool_path})"
-  echo "  units            n8code-binderfs.service (plus legacy n8code-incus-* if present)"
+  echo "  units            n8code-binderfs.service, n8code-zram.service"
   echo "  files            /etc/n8code, /var/lib/n8code, /opt/n8code/core, /usr/local/bin/n8code,"
-  echo "                   /etc/sudoers.d/n8code-update, /etc/sysctl.d/99-n8code-incus.conf,"
-  echo "                   /etc/fail2ban/jail.d/n8code-sshd.local, binder modules-load/modprobe"
-  echo "                   config, n8code-binderfs.service, docker binder drop-in"
+  echo "                   /etc/sudoers.d/n8code-update, /etc/fail2ban/jail.d/n8code-sshd.local,"
+  echo "                   /usr/local/lib/n8code, zram modules-load config, binder config"
+  echo "  swap             /swapfile.n8code* and its /etc/fstab entry"
   if [ "$docker_runtime" = "1" ] && command -v docker >/dev/null 2>&1; then
     echo "  docker           containers: ${docker_containers[*]:-none}"
     echo "                   networks:   ${docker_networks[*]:-none}"
@@ -116,49 +69,14 @@ run_uninstall() {
   fi
   echo "  host user        ${ssh_user} (home removed only when it holds nothing but .ssh)"
   if [ "$purge_packages" = "1" ]; then
-    echo "  packages         docker, containerd, criu (purged; legacy incus too if installed)"
+    echo "  packages         docker, containerd, criu (purged)"
   else
     echo "  packages         docker and criu are kept (use --purge-packages to remove them)"
   fi
-  echo "  kept             fail2ban, /home data of any other user, /opt/n8code/app (control plane)"
+  echo "  kept             fail2ban, unrelated swap/zram, /home data of any other user, /opt/n8code/app (control plane)"
   if [ "$ASSUME_YES" != "1" ]; then
     read -r -p "Continue? [y/N] " answer
     case "$answer" in y|Y|yes|YES) ;; *) die "Aborted." ;; esac
-  fi
-
-  if [ "${#containers[@]}" -gt 0 ] && command -v incus >/dev/null 2>&1; then
-    local name
-    for name in "${containers[@]}"; do
-      log "Deleting container ${name}"
-      incus delete --force "$name" >/dev/null 2>&1 || warn "Could not delete ${name}"
-    done
-  fi
-
-  if command -v incus >/dev/null 2>&1; then
-    for alias in "$image_name" "$site_image" "$legacy_image_name"; do
-      if grep -qx "$alias" < <(incus image alias list --format csv | cut -d, -f1); then
-        log "Deleting image ${alias}"
-        incus image delete "$alias" >/dev/null 2>&1 || warn "Could not delete image ${alias}"
-      fi
-    done
-    for profile in "$profile_name" "$site_profile" cloud9-ws; do
-      if grep -qx "$profile" < <(incus profile list --format csv -c n); then
-        log "Deleting profile ${profile}"
-        incus profile delete "$profile" >/dev/null 2>&1 || warn "Could not delete profile ${profile}"
-      fi
-    done
-    # Custom volumes and snapshots left behind by a force delete. This must run
-    # before the pool is removed; afterwards the listing fails and `pipefail`
-    # would abort the whole uninstall.
-    incus storage volume list "$pool_name" --format csv -c n 2>/dev/null \
-      | while read -r volume; do
-          [ -n "$volume" ] && incus storage volume delete "$pool_name" "$volume" >/dev/null 2>&1 || true
-        done || true
-    if grep -qx "$pool_name" < <(incus storage list --format csv -c n); then
-      log "Deleting storage pool ${pool_name}"
-      timeout 120 incus storage delete "$pool_name" >/dev/null 2>&1 \
-        || warn "Could not delete storage pool ${pool_name}; it may still hold volumes"
-    fi
   fi
 
   if [ "$docker_runtime" = "1" ] && command -v docker >/dev/null 2>&1; then
@@ -176,29 +94,58 @@ run_uninstall() {
     done
   fi
 
-  for unit in n8code-incus-forward.service n8code-incus-fast-loop.service n8code-binderfs.service; do
+  # Remove the host-shared swap/zram pool owned by n8code. Unrelated swap
+  # files and swap devices are left untouched.
+  local zram_managed=0
+  if [ -f /etc/systemd/system/n8code-zram.service ] || [ -f /usr/local/lib/n8code/n8code-zram-setup.sh ]; then
+    zram_managed=1
+  fi
+  systemctl disable --now n8code-zram.service >/dev/null 2>&1 || true
+  if [ "$zram_managed" = "1" ] && [ -b /dev/zram0 ]; then
+    if awk 'NR>1 && $1=="/dev/zram0" {found=1} END{exit(found?0:1)}' /proc/swaps 2>/dev/null; then
+      swapoff /dev/zram0 >/dev/null 2>&1 || warn "Could not swap off /dev/zram0"
+    fi
+    if [ -e /sys/block/zram0/disksize ]; then
+      echo 1 > /sys/block/zram0/reset 2>/dev/null || echo 0 > /sys/block/zram0/disksize 2>/dev/null || true
+    fi
+  fi
+  local swapfile
+  for swapfile in /swapfile.n8code /swapfile.n8code.*; do
+    [ -e "$swapfile" ] || continue
+    if awk -v p="$swapfile" 'NR>1 && $1==p {found=1} END{exit(found?0:1)}' /proc/swaps 2>/dev/null; then
+      swapoff "$swapfile" >/dev/null 2>&1 || warn "Could not swap off ${swapfile}; it will stop on reboot"
+    fi
+    if ! awk -v p="$swapfile" 'NR>1 && $1==p {found=1} END{exit(found?0:1)}' /proc/swaps 2>/dev/null; then
+      rm -f "$swapfile" 2>/dev/null || warn "Could not remove ${swapfile}"
+    fi
+  done
+  if [ -f /etc/fstab ] && grep -qE '^/swapfile\.n8code([.[:space:]]|$)' /etc/fstab; then
+    local fstab_tmp
+    fstab_tmp="$(mktemp /etc/fstab.n8code.XXXXXX)" || fstab_tmp=""
+    if [ -n "$fstab_tmp" ]; then
+      awk '$1 !~ /^\/swapfile\.n8code(\.|$)/' /etc/fstab >"$fstab_tmp"
+      chmod 0644 "$fstab_tmp"
+      mv -f "$fstab_tmp" /etc/fstab
+    fi
+  fi
+
+  for unit in n8code-binderfs.service n8code-zram.service; do
     systemctl disable --now "$unit" >/dev/null 2>&1 || true
     rm -f "/etc/systemd/system/${unit}"
   done
-  rm -f /etc/systemd/system/docker.service.d/n8code-binder.conf \
+  rm -f /etc/modules-load.d/n8code-zram.conf \
+    /etc/systemd/system/docker.service.d/n8code-binder.conf \
     /etc/modules-load.d/n8code-binder.conf \
     /etc/modprobe.d/n8code-binder.conf \
     /etc/tmpfiles.d/n8code-binderfs.conf
+  rm -rf /usr/local/lib/n8code
   rmdir /etc/systemd/system/docker.service.d 2>/dev/null || true
   umount /dev/binderfs >/dev/null 2>&1 || true
   rmdir /dev/binderfs 2>/dev/null || true
   systemctl daemon-reload >/dev/null 2>&1 || true
 
-  if [ -n "$pool_path" ] && [ -f "$pool_path" ]; then
-    local loopdev
-    loopdev="$(losetup -j "$pool_path" 2>/dev/null | cut -d: -f1 | head -1)"
-    [ -n "$loopdev" ] && losetup -d "$loopdev" >/dev/null 2>&1 || true
-    log "Removing ${pool_path}"
-    rm -f "$pool_path"
-  fi
-
   rm -f /usr/local/bin/n8code /etc/sudoers.d/n8code-update \
-    /etc/sysctl.d/99-n8code-incus.conf /etc/fail2ban/jail.d/n8code-sshd.local
+    /etc/sysctl.d/99-n8code-criu.conf /etc/fail2ban/jail.d/n8code-sshd.local
   # /opt/n8code/app belongs to the control plane and is never removed here.
   rm -rf /etc/n8code /var/lib/n8code /opt/n8code/core
   if systemctl is-active --quiet fail2ban 2>/dev/null; then
@@ -237,15 +184,6 @@ run_uninstall() {
   fi
 
   if [ "$purge_packages" = "1" ]; then
-    log "Purging the incus package"
-    export DEBIAN_FRONTEND=noninteractive
-    if command -v apt-get >/dev/null 2>&1; then
-      apt-get remove --purge -y incus >/dev/null 2>&1 || warn "Could not purge incus"
-    elif command -v dnf >/dev/null 2>&1; then
-      dnf remove -y incus >/dev/null 2>&1 || warn "Could not remove incus"
-    elif command -v pacman >/dev/null 2>&1; then
-      pacman -Rns --noconfirm incus >/dev/null 2>&1 || warn "Could not remove incus"
-    fi
     if command -v docker >/dev/null 2>&1; then
       log "Purging the docker packages"
       systemctl disable --now docker docker.socket containerd >/dev/null 2>&1 || true
@@ -261,4 +199,3 @@ run_uninstall() {
   log "n8code host teardown complete"
   echo "Kept on purpose: fail2ban and any package that predates n8code."
 }
-

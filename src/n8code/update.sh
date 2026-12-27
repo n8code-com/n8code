@@ -61,17 +61,18 @@ restore_managed_paths() {
     usr/local/bin/n8code \
     usr/local/bin/n8code-checkpoint-restore \
     etc/fail2ban/jail.d/n8code-sshd.local \
-    etc/sysctl.d/99-n8code-incus.conf \
+    etc/sysctl.d/99-n8code-criu.conf \
+    etc/systemd/system/n8code-zram.service \
     etc/systemd/system/docker.service.d/n8code-binder.conf \
+    etc/modules-load.d/n8code-zram.conf \
     etc/modules-load.d/n8code-binder.conf \
     etc/modprobe.d/n8code-binder.conf \
     etc/tmpfiles.d/n8code-binderfs.conf \
+    usr/local/lib/n8code/n8code-zram-setup.sh \
     etc/docker/daemon.json \
     etc/criu/runc.conf \
     etc/apt/sources.list.d/docker.list \
-    etc/apt/sources.list.d/zabbly-incus-stable.list \
-    etc/apt/keyrings/docker.asc \
-    etc/apt/keyrings/zabbly.gpg; do
+    etc/apt/keyrings/docker.asc; do
     [ -e "${root}/$entry" ] || [ -L "${root}/$entry" ] || continue
     printf '%s\n' "$entry"
   done
@@ -340,7 +341,7 @@ fetch_engine() {
 run_update() {
   # --scope and the legacy --host-only/--all flags are accepted for sudoers
   # compatibility; Docker hosts always run the same full in-place core update.
-  local rollback=0 _scope="" features_arg="" features_set=0
+  local rollback=0 _scope="" features_arg="" features_set=0 swap_gb_arg="" swap_gb_set=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --rollback) rollback=1; shift ;;
@@ -348,6 +349,8 @@ run_update() {
       --scope=*) _scope="${1#*=}"; shift ;;
       --features) features_arg="${2:-}"; features_set=1; shift 2 ;;
       --features=*) features_arg="${1#*=}"; features_set=1; shift ;;
+      --swap-gb) swap_gb_arg="${2:-}"; swap_gb_set=1; shift 2 ;;
+      --swap-gb=*) swap_gb_arg="${1#*=}"; swap_gb_set=1; shift ;;
       --host-only) _scope="host"; shift ;;
       --all) _scope="all"; shift ;;
       *) shift ;;
@@ -355,9 +358,10 @@ run_update() {
   done
   local host_env
   host_env="$(find_host_env)"
-  local saved_features=""
+  local saved_features="" saved_swap=""
   if [ -f "$host_env" ]; then
     saved_features="$(grep -E '^N8CODE_FEATURES=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
+    saved_swap="$(grep -E '^N8CODE_SWAP_GB=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
     # shellcheck disable=SC1090
     . "$host_env"
   fi
@@ -368,6 +372,15 @@ run_update() {
     [ -n "$features" ] || features="none"
   else
     features="${N8CODE_FEATURES:-$saved_features}"
+  fi
+  local swap_gb=""
+  if [ "$swap_gb_set" = "1" ]; then
+    swap_gb="$swap_gb_arg"
+  else
+    swap_gb="${N8CODE_SWAP_GB:-$saved_swap}"
+  fi
+  if [ -n "$swap_gb" ] && ! [[ "$swap_gb" =~ ^[0-9]+$ ]]; then
+    die "Invalid --swap-gb value '${swap_gb}' (use an integer number of GiB)"
   fi
   local ssh_user="${N8CODE_SSH_USER:-${SUDO_USER:-n8code}}"
   local control_plane="${N8CODE_CONTROL_PLANE:-$CONTROL_PLANE}"
@@ -439,6 +452,9 @@ run_update() {
   )
   if [ -n "$features" ]; then
     installer_args+=(--features "$features")
+  fi
+  if [ -n "$swap_gb" ]; then
+    installer_args+=(--swap-gb "$swap_gb")
   fi
   bash "$installer_path" "${installer_args[@]}" || fail_update "Host installer failed"
 

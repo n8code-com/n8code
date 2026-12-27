@@ -18,7 +18,6 @@ paths below are the real ones.
 | Project checkpoint runtime | `scripts/workspace-checkpoint-runtime.sh` |
 | Android AVD runtime helper | `scripts/workspace-android.sh` |
 | Android SDK/AVD image bake | `scripts/workspace-android-bake.sh` |
-| Workspace image bake | `scripts/build-image.sh` |
 | File history helper | `workspace/agent/n8code-history.mjs` (assembled from `src/n8code-history/`) |
 | Backup helper | `workspace/backup/n8code-backup` |
 | Site runtime / edge router | `workspace/site/server.mjs`, `workspace/edge/router.mjs` |
@@ -42,8 +41,8 @@ in `workspace-inplace.sh` and `workspace-bundles.sh` from
 
 ## Fix propagation
 
-- Workspace fixes: change `src/workspace-profile/**`, `workspace/**` or
-  `scripts/build-image.sh`, bump `version.json` `image`, and let the host rebuild
+- Workspace fixes: change `src/workspace-profile/**` or `workspace/**`, bump
+  `version.json` `image` when the image inputs changed, and let the host rebuild
   the dev image on the next workspace start/update.
 - Host fixes: change `src/install-host/**`, `src/n8code/**` or
   `scripts/n8code-*.sh`, rebuild with `bash scripts/build-standalone.sh`, bump
@@ -52,6 +51,5 @@ in `workspace-inplace.sh` and `workspace-bundles.sh` from
   `--features`; never install them unconditionally on a fresh workspace host.
 - Control-plane fixes belong in the private app repo, not here.
 
-`infra/provision.sh` and `scripts/build-image.sh` are historical legacy golden
-image references only. They are not called by the installer or control plane;
-do not update them for a fix.
+Workspace hosts are Docker-only. Every host builds the dev workspace image from
+`workspace/dev/Dockerfile` using official upstream packages.

@@ -37,3 +37,7 @@ N8CODE_PATH
     chown dev:dev /home/dev/.bashrc
   fi
 fi
+# Apply the server-level shared toolchain manifest when core is mounted.
+if [ -f /opt/n8code/core/current/scripts/workspace-bundles.sh ]; then
+  bash /opt/n8code/core/current/scripts/workspace-bundles.sh --server-toolchains >/dev/null 2>&1 || true
+fi

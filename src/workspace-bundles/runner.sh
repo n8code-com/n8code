@@ -1,5 +1,10 @@
 failed=""
 
+if [ "${1:-}" = "--server-toolchains" ]; then
+  sync_server_toolchains
+  exit 0
+fi
+
 # Declarative removal first: selections recorded in the state file but not
 # in the wanted list are uninstalled, then unmarked. Callers always pass
 # the full normalized selection, so required bundles (git, docker) never

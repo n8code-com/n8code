@@ -36,6 +36,12 @@ ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope host --features *
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope image --features *
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all --features *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope host --features * --swap-gb *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope image --features * --swap-gb *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all --features * --swap-gb *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope host --swap-gb *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope image --swap-gb *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all --swap-gb *
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code reboot
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code uninstall --force --yes --detached
 EOF

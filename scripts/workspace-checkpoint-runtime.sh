@@ -52,9 +52,8 @@ if ! command -v docker >/dev/null 2>&1; then
   fail "docker is not installed in this workspace"
 fi
 
-# CRIU must run without a seccomp filter. A normal Incus workspace inherits
-# one, which makes `PTRACE_O_SUSPEND_SECCOMP` fail. Do not install the runtime
-# when it cannot work; Suspend will use the stop path with an explicit warning.
+# CRIU must run without a seccomp filter. Do not install the runtime when the
+# workspace applies one; Suspend will use the stop path with an explicit warning.
 seccomp_mode=$(awk '/^Seccomp:/{print $2}' /proc/self/status 2>/dev/null || true)
 if [ -n "${seccomp_mode:-}" ] && [ "$seccomp_mode" != "0" ]; then
   log "workspace seccomp blocks CRIU checkpoints; skipping checkpoint runtime"
@@ -93,14 +92,14 @@ fi
 command -v criu >/dev/null 2>&1 || fail "criu is still not available after installation"
 
 # runc invokes CRIU through /etc/criu/runc.conf. Unprivileged mode skips the
-# time-namespace restore step, which fails inside the privileged Incus
-# workspace even though the container itself is privileged.
+# time-namespace restore step, which fails inside the privileged workspace
+# even though the container itself is privileged.
 install -d -m 0755 /etc/criu /etc/docker /etc/n8code
 touch /etc/criu/runc.conf
 grep -qx unprivileged /etc/criu/runc.conf || echo unprivileged >>/etc/criu/runc.conf
 
-# CRIU restores the UTS hostname through /proc/sys/kernel/hostname. Incus
-# mounts /proc/sys read-only for containers; make it writable for restore.
+# CRIU restores the UTS hostname through /proc/sys/kernel/hostname. Make
+# /proc/sys writable for restore in the container.
 mount -o remount,rw /proc/sys 2>/dev/null ||
   log "warning: could not remount /proc/sys writable; CRIU restore may fail"
 

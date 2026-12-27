@@ -46,7 +46,13 @@ if [ "$DOCKER_RUNTIME" = "1" ]; then
   DOCKER_SETUP="$ENGINE_DIR/scripts/docker-host-setup.sh"
   if [ -f "$DOCKER_SETUP" ]; then
     log "Installing the Docker workspace runtime (docker 27.x + CRIU)"
-    N8CODE_SSH_USER="$SSH_USER" bash "$DOCKER_SETUP" || die "The Docker workspace runtime could not be installed"
+    if [ -n "$SWAP_GB" ]; then
+      N8CODE_SSH_USER="$SSH_USER" N8CODE_SWAP_GB="$SWAP_GB" bash "$DOCKER_SETUP" \
+        || die "The Docker workspace runtime could not be installed"
+    else
+      N8CODE_SSH_USER="$SSH_USER" bash "$DOCKER_SETUP" \
+        || die "The Docker workspace runtime could not be installed"
+    fi
   else
     warn "scripts/docker-host-setup.sh not found in the engine; skipping the Docker runtime"
   fi
@@ -166,12 +172,22 @@ if [ -f /etc/n8code/host.env ]; then
     | head -1 | cut -d= -f2- | tr -d "'\"")"
 fi
 [ -n "$PREVIOUS_INSTALLED_AT" ] || PREVIOUS_INSTALLED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+SWAP_EFFECTIVE_GB="${SWAP_GB:-}"
+SWAP_ZRAM="0"
+if [ -f /etc/n8code/swap.env ]; then
+  # shellcheck disable=SC1091
+  . /etc/n8code/swap.env
+  SWAP_EFFECTIVE_GB="${N8CODE_SWAP_GB:-$SWAP_EFFECTIVE_GB}"
+  SWAP_ZRAM="${N8CODE_ZRAM:-0}"
+fi
 HOST_ENV_TMP="$(mktemp /etc/n8code/host.env.XXXXXX)"
 host_env_line() { printf '%s=%q\n' "$1" "$2" >>"$HOST_ENV_TMP"; }
 host_env_line N8CODE_SSH_USER "$SSH_USER"
 host_env_line N8CODE_DOCKER_RUNTIME "$DOCKER_RUNTIME"
 host_env_line N8CODE_DOCKER_VERSION "$DOCKER_VERSION"
 host_env_line N8CODE_FEATURES "$FEATURES"
+host_env_line N8CODE_SWAP_GB "$SWAP_EFFECTIVE_GB"
+host_env_line N8CODE_ZRAM "$SWAP_ZRAM"
 host_env_line N8CODE_ENGINE_VERSION "$ENGINE_VERSION"
 host_env_line N8CODE_IMAGE_VERSION "$IMAGE_VERSION"
 host_env_line N8CODE_IMAGE_PRESENT 0
@@ -217,6 +233,11 @@ fi
 log "n8code host ready"
 [ -n "$DOCKER_VERSION" ] && echo "Docker ${DOCKER_VERSION}"
 [ -n "$FEATURES" ] && echo "Features: ${FEATURES}" || echo "Features: none"
+if [ -n "$SWAP_EFFECTIVE_GB" ]; then
+  echo "Swap: ${SWAP_EFFECTIVE_GB} GiB shared host swap (zram: ${SWAP_ZRAM:-0})"
+else
+  echo "Swap: automatic (shared host swap)"
+fi
 if [ -n "$EDGE_MODE_ACTUAL" ] && [ "$EDGE_MODE_ACTUAL" != "off" ]; then
   echo "Sites edge: ${EDGE_MODE_ACTUAL} (${EDGE_CONTAINER})"
 fi

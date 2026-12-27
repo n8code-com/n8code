@@ -79,6 +79,7 @@ Usage:
   n8code install --enroll TOKEN   Enroll and install this server
   n8code update                   Stage a new core release and switch it atomically
   n8code update --features LIST   Apply an explicit shared-feature selection
+  n8code update --swap-gb N       Set the shared host swap target in GiB
   n8code update --rollback        Switch back to the previous core release and host config
   n8code uninstall                Remove everything n8code installed on this host
   n8code enable-updates           Allow the key-only host user to run updates
@@ -92,6 +93,8 @@ Install options:
   --admin-cidr CIDR       Extra fail2ban allow-list CIDR.
   --features LIST         Shared features to enable: sites, display, android
                           (comma separated; default: none).
+  --swap-gb N             Shared host disk swap target in GiB (default: half
+                          of RAM clamped 2..8; 0 disables managed swap/zram).
   --yes                   Skip the confirmation prompt.
   -h, --help              Show this help.
 
@@ -100,6 +103,10 @@ Update options:
   --features LIST         Shared features: sites, display, android, or none.
                           Pass none to remove all shared containers. Omitting
                           the flag keeps the features recorded in host.env.
+  --swap-gb N             Shared host disk swap target in GiB. 0 disables
+                          n8code-managed swap. Omitting the flag keeps the
+                          value recorded in host.env (or uses the RAM default
+                          on hosts that have not set it yet).
 
 One-line install:
   curl -fsSL https://get.n8code.com | sudo bash -s -- --enroll TOKEN

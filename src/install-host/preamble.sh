@@ -8,8 +8,8 @@
 #   android  the shared Redroid Android container and binder setup
 #   sites    the Docker site runtime image and the shared edge router
 #
-# Incus is not installed on workspace hosts. User workspaces (n8code-ws-*) and
-# their volumes are never touched by an update.
+# Every workspace is a plain Docker container (n8code-ws-*). User workspaces
+# and their volumes are never touched by an update.
 #
 # The script is public so operators can review everything it changes. It is
 # idempotent and `n8code update` re-runs it with --update.
@@ -40,6 +40,9 @@ EDGE_MODE="${N8CODE_EDGE_MODE:-auto}"
 FEATURES="${N8CODE_FEATURES:-}"
 FEATURES_SET=0
 [ -n "${N8CODE_FEATURES+x}" ] && [ -n "${N8CODE_FEATURES}" ] && FEATURES_SET=1
+SWAP_GB="${N8CODE_SWAP_GB:-}"
+SWAP_GB_SET=0
+[ -n "${N8CODE_SWAP_GB+x}" ] && [ -n "${N8CODE_SWAP_GB}" ] && SWAP_GB_SET=1
 
 # Extract a flat string field from version.json without requiring jq or git,
 # which are not installed yet on a minimal host (they are installed later in
@@ -112,6 +115,9 @@ Options:
   --engine-dir PATH       Public engine checkout (default: script directory)
   --features LIST         Comma list of shared features to enable:
                           sites, display, android (default: none / preserved)
+  --swap-gb N             Shared host disk swap target in GiB (0 disables
+                          n8code-managed swap; omitted keeps host.env or
+                          defaults to half of RAM clamped to 2..8 GiB)
   --ssh-user NAME         App SSH user (default: n8code)
   --ssh-pubkey-file PATH  Public key for the app user
   --ssh-pubkey KEY        Public key text (alternative to --ssh-pubkey-file)
@@ -135,6 +141,8 @@ while [ $# -gt 0 ]; do
     --with-sites) FEATURES="${FEATURES:+$FEATURES,}sites"; FEATURES_SET=1; shift ;;
     --with-display) FEATURES="${FEATURES:+$FEATURES,}display"; FEATURES_SET=1; shift ;;
     --with-android) FEATURES="${FEATURES:+$FEATURES,}android"; FEATURES_SET=1; shift ;;
+    --swap-gb) SWAP_GB="$2"; SWAP_GB_SET=1; shift 2 ;;
+    --swap-gb=*) SWAP_GB="${1#*=}"; SWAP_GB_SET=1; shift ;;
     --site-edge-port) SITE_EDGE_PORT="$2"; shift 2 ;;
     --edge-mode) EDGE_MODE="$2"; shift 2 ;;
     --edge-container) EDGE_CONTAINER="$2"; shift 2 ;;
@@ -149,8 +157,8 @@ while [ $# -gt 0 ]; do
     --update) UPDATE=1; shift ;;
     --yes) ASSUME_YES=1; shift ;;
     --image-version) IMAGE_VERSION="$2"; shift 2 ;;
-    # Legacy Incus-era flags kept as no-ops so an older `n8code update` can
-    # still hand off to this installer during the Docker-only transition.
+    # Legacy no-op flags kept so an older `n8code update` can still hand off
+    # to this installer during upgrades.
     --no-image|--no-forward-unit) shift ;;
     --image-name|--image-fingerprint|--image-sha256|--image-url|--image-file) shift 2 ;;
     --site-image-name|--site-profile|--profile|--pool|--pool-size|--pool-driver|--pool-path) shift 2 ;;
@@ -172,15 +180,15 @@ CONTROL_PLANE="${CONTROL_PLANE/https:\/\/api.us.n8code.com/https:\/\/api.n8code.
 # already has. A host.env with N8CODE_FEATURES present (even an empty value for
 # core-only hosts) is authoritative; only a pre-feature host.env without the
 # key falls back to the legacy assumed set / container detection.
+HOST_ENV_FILE="/etc/n8code/host.env"
 if [ "$UPDATE" = "1" ] && [ "$FEATURES_SET" = "0" ]; then
-  HOST_ENV_FILE="/etc/n8code/host.env"
   FEATURES_SAVED=0
   if [ -f "$HOST_ENV_FILE" ]; then
     if grep -q '^N8CODE_FEATURES=' "$HOST_ENV_FILE" 2>/dev/null; then
       FEATURES="$(grep -E '^N8CODE_FEATURES=' "$HOST_ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
       FEATURES_SAVED=1
     elif grep -qE '^N8CODE_SITE_IMAGE=|^N8CODE_EDGE_MODE=' "$HOST_ENV_FILE" 2>/dev/null; then
-      # Pre-feature hosts had display, Android and Sites (Incus) installed.
+      # Pre-feature hosts had display, Android and Sites installed.
       FEATURES="sites,display,android"
       FEATURES_SAVED=1
     fi
@@ -191,4 +199,15 @@ if [ "$UPDATE" = "1" ] && [ "$FEATURES_SET" = "0" ]; then
   fi
 fi
 FEATURES="$(normalize_features "$FEATURES")"
+
+# Preserve the saved swap target when an update omits --swap-gb.
+if [ "$UPDATE" = "1" ] && [ "$SWAP_GB_SET" = "0" ] && [ -f "$HOST_ENV_FILE" ]; then
+  if grep -q '^N8CODE_SWAP_GB=' "$HOST_ENV_FILE" 2>/dev/null; then
+    SWAP_GB="$(grep -E '^N8CODE_SWAP_GB=' "$HOST_ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
+    SWAP_GB_SET=1
+  fi
+fi
+if [ -n "$SWAP_GB" ] && ! [[ "$SWAP_GB" =~ ^[0-9]+$ ]]; then
+  die "Invalid --swap-gb value '${SWAP_GB}' (use an integer number of GiB, 0 to disable)"
+fi
 IMAGE_VERSION="${IMAGE_VERSION:-$ENGINE_VERSION}"

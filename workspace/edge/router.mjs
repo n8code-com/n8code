@@ -20,7 +20,7 @@ const PORT = Number(process.env.N8CODE_EDGE_PORT || 8080)
 const ASK_PORT = Number(process.env.N8CODE_EDGE_ASK_PORT || 8081)
 const BIND_HOST = process.env.N8CODE_EDGE_HOST || "0.0.0.0"
 // Direct mode: Caddy runs in this container and asks 127.0.0.1. Shared mode:
-// the host's front Caddy asks the edge over the private Incus bridge, so the
+// the host's front Caddy asks the edge over the Docker network, so the
 // installer writes N8CODE_EDGE_ASK_HOST=0.0.0.0 into edge.env.
 const ASK_HOST = process.env.N8CODE_EDGE_ASK_HOST || "127.0.0.1"
 const HEALTH_PATH = "/__n8code/health"

@@ -114,6 +114,7 @@ build scripts/workspace-bundles.sh \
   src/workspace-bundles/preamble.sh \
   src/shared/workspace-helpers.sh \
   src/workspace-bundles/core.sh \
+  src/workspace-bundles/server-toolchains.sh \
   src/workspace-bundles/php.sh \
   src/workspace-bundles/desktop.sh \
   src/workspace-bundles/browsers.sh \

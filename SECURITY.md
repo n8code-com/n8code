@@ -12,8 +12,8 @@ public issue.
   shared containers.
 - The control plane never gives the host root password or private key to the
   desktop client.
-- Workspaces are Docker containers. They share the host kernel, so use one
-  host per customer/workspace. Incus is not installed on workspace hosts.
+- Every workspace is a Docker container. Workspaces share the host kernel, so
+  use one host per customer/workspace.
 
 ## Secrets
 

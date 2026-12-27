@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # N8code workspace in-place profile update.
 #
-# Phase 1 (conservative): one KasmVNC desktop, no Incus agent, no printing,
-# mDNS, crash reporting, unattended upgrades or desktop-indexing extras.
+# Phase 1 (conservative): one KasmVNC desktop, no printing, mDNS, crash
+# reporting, unattended upgrades or desktop-indexing extras.
 # Agent CLIs are installed on demand from official sources, so the image only
 # carries the package managers (npm, pipx, uv) and no agent binary.
 # Idempotent; safe to run on an existing workspace while the desktop is up.
@@ -20,7 +20,7 @@
 set -u
 export DEBIAN_FRONTEND=noninteractive
 
-VERSION="${N8CODE_PROFILE_VERSION:-2026.12.26-dev-home-owner}"
+VERSION="${N8CODE_PROFILE_VERSION:-2026.12.27-server-core-toolchains}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
 
