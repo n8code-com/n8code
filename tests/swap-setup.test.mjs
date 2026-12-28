@@ -32,5 +32,6 @@ test("installer and CLI accept --swap-gb and record the effective host facts", (
   assert.match(installer, /host_env_line N8CODE_ZRAM "\$SWAP_ZRAM"/)
   assert.match(cli, /--swap-gb\) swap_gb_arg=/)
   assert.match(cli, /installer_args\+=\(--swap-gb "\$swap_gb"\)/)
-  assert.match(cli, /--features \* --swap-gb \*/)
+  assert.match(cli, /--swap-gb \*/)
+  assert.doesNotMatch(cli, /--features \* --swap-gb \*/)
 })
