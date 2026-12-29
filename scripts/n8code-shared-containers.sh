@@ -2,6 +2,9 @@
 # Build/refresh the selected shared n8code core containers on a Docker host.
 #
 # Features are chosen per server and passed in N8CODE_FEATURES:
+# Core shared container (always ensured):
+#   n8code-relay  host-local relay agent dialing the regional edges (stateless)
+# Optional features:
 #   display  n8code-display (always-on XFCE + KasmVNC desktop)
 #   android  n8code-android-device + n8code-android (Redroid + viewer)
 #   sites    n8code/site image + n8code-edge (Docker edge router)
@@ -118,6 +121,46 @@ remove_container() {
   fi
 }
 
+ensure_relay() {
+  ensure_image "n8code/relay:latest" "workspace/relay" || return 1
+  local host_user="n8code" host_home relay_dir
+  if [ -f /etc/n8code/host.env ]; then
+    host_user="$(grep -E '^N8CODE_SSH_USER=' /etc/n8code/host.env 2>/dev/null \
+      | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
+  fi
+  [ -n "$host_user" ] || host_user="n8code"
+  host_home="$(getent passwd "$host_user" 2>/dev/null | cut -d: -f6 || true)"
+  [ -n "$host_home" ] || host_home="/home/${host_user}"
+  relay_dir="${host_home}/.config/n8code"
+  install -d -m 0700 "$relay_dir" 2>/dev/null || true
+  chown "${host_user}:${host_user}" "$relay_dir" 2>/dev/null || true
+  chmod 0700 "$relay_dir" 2>/dev/null || true
+
+  local version="1"
+  if container_current n8code-relay "n8code/relay:latest" "$version"; then
+    if ! grep -qx true < <(docker inspect -f '{{.State.Running}}' n8code-relay 2>/dev/null); then
+      docker start n8code-relay >/dev/null
+    fi
+    return 0
+  fi
+  if docker inspect n8code-relay >/dev/null 2>&1; then
+    log "recreating shared relay agent container n8code-relay"
+    docker rm -f n8code-relay >/dev/null
+  else
+    log "creating shared relay agent container n8code-relay"
+  fi
+  docker run -d \
+    --name n8code-relay \
+    --restart unless-stopped \
+    --network host \
+    --security-opt no-new-privileges \
+    --label "n8code.config-version=${version}" \
+    --label "n8code.role=relay" \
+    -v "${relay_dir}:/run/n8code-relay:ro" \
+    --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+    "n8code/relay:latest" >/dev/null
+}
+
 ensure_display() {
   ensure_image "$DISPLAY_IMAGE" "workspace/display" || return 1
   if container_current n8code-display "$DISPLAY_IMAGE" "$DISPLAY_CONFIG_VERSION"; then
@@ -156,6 +199,11 @@ ensure_android() {
   N8CODE_ENGINE_DIR="$ENGINE_DIR" N8CODE_UI_EVENTS="${N8CODE_UI_EVENTS:-}" N8CODE_LOG_FILE="${N8CODE_LOG_FILE:-}" \
     bash "$control" ensure
 }
+
+if declare -F n8code_ui_detail >/dev/null 2>&1; then
+  n8code_ui_detail "Preparing host relay agent"
+fi
+ensure_relay || log "warning: host relay agent container is unavailable"
 
 if feature_enabled display; then
   if declare -F n8code_ui_detail >/dev/null 2>&1; then

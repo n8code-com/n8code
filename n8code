@@ -724,7 +724,7 @@ fetch_engine() {
     scripts/n8code-android.sh scripts/n8code-android-binder.sh \
     scripts/n8code-mirrors.sh \
     scripts/workspace-bundles.sh workspace/dev/Dockerfile \
-    workspace/site/Dockerfile; do
+    workspace/site/Dockerfile workspace/relay/Dockerfile workspace/relay/agent.mjs; do
     if [ ! -f "$staging/$required" ]; then
       rm -rf "$staging"
       die "Engine release validation failed: missing ${required}"
@@ -1438,6 +1438,25 @@ report host "Installing the Docker runtime, n8code core and shared features" 40
 ui_emit_step install "Installing host runtime, core & features" 30
 log "Provisioning the host Docker runtime, n8code core and shared features (${FEATURES:-none})"
 bash "$ENGINE_DIR/install-host.sh" "${INSTALL_ARGS[@]}"
+
+# Provision the host-local relay agent credential. Written after install-host
+# so the SSH user exists; the shared n8code-relay container reads it lazily.
+RELAY_TOKEN="$(claim agentToken)"
+RELAY_EDGES="$(claim relayEdges)"
+if [ -n "$RELAY_TOKEN" ]; then
+  RELAY_HOME="$(getent passwd n8code 2>/dev/null | cut -d: -f6 || true)"
+  [ -n "$RELAY_HOME" ] || RELAY_HOME="/home/n8code"
+  install -d -m 0700 -o n8code -g n8code "${RELAY_HOME}/.config/n8code" 2>/dev/null \
+    || { mkdir -p "${RELAY_HOME}/.config/n8code"; chown n8code:n8code "${RELAY_HOME}/.config/n8code" 2>/dev/null || true; chmod 0700 "${RELAY_HOME}/.config/n8code"; }
+  RELAY_ENV="${RELAY_HOME}/.config/n8code/relay.env"
+  {
+    printf 'N8CODE_NODE_ID=%s\n' "$NODE_ID"
+    printf 'N8CODE_RELAY_TOKEN=%s\n' "$RELAY_TOKEN"
+    printf 'N8CODE_RELAY_EDGES=%s\n' "$RELAY_EDGES"
+  } >"$RELAY_ENV"
+  chown n8code:n8code "$RELAY_ENV" 2>/dev/null || true
+  chmod 0600 "$RELAY_ENV"
+fi
 
 report verify "Verifying the host" 94
 ui_emit_step verify "Verifying the host"
