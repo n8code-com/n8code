@@ -9,6 +9,7 @@
 // Stateless: only in-memory active streams / OpenSSH child processes; the
 // token file comes from core provisioning and no user/workspace data is stored.
 import { spawn } from "node:child_process"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import process from "node:process"
@@ -17,6 +18,14 @@ const RELAY_ENV_FILE = process.env.N8CODE_RELAY_ENV || "/run/n8code-relay/relay.
 const ALLOWED_EXEC = new Set(["cat /proc/net/tcp /proc/net/tcp6 2>/dev/null"])
 const MAX_STREAMS = 256
 const MAX_EXEC_OUTPUT = 512 * 1024
+const CONTROL_DIR = "/tmp/n8code-relay-ssh"
+const MASTER_IDLE_MS = 5 * 60_000
+
+try {
+  fs.mkdirSync(CONTROL_DIR, { recursive: true, mode: 0o700 })
+} catch {
+  // The directory may already exist.
+}
 
 function log(message) {
   console.error(`[n8code-relay] ${message}`)
@@ -132,6 +141,160 @@ function sshBaseArgs(keyPath, sshPort) {
   ]
 }
 
+const masterPromises = new Map()
+const masterReady = new Set()
+const masterTargets = new Map()
+const masterLastUsed = new Map()
+const masterActive = new Map()
+
+function controlPathFor(workspaceId, privateKey, sshHost, sshPort) {
+  const digest = crypto
+    .createHash("sha256")
+    .update(`${workspaceId || ""}\n${sshHost}\n${sshPort}\n${privateKey}`)
+    .digest("hex")
+    .slice(0, 32)
+  return path.join(CONTROL_DIR, `cm-${digest}.sock`)
+}
+
+function retainMaster(controlPath) {
+  masterActive.set(controlPath, (masterActive.get(controlPath) || 0) + 1)
+  masterLastUsed.set(controlPath, Date.now())
+}
+
+function releaseMaster(controlPath) {
+  if (!controlPath) return
+  const next = (masterActive.get(controlPath) || 0) - 1
+  if (next > 0) {
+    masterActive.set(controlPath, next)
+  } else {
+    masterActive.delete(controlPath)
+    masterLastUsed.set(controlPath, Date.now())
+  }
+}
+
+function sshExitCode(args, timeoutMs = 3_000) {
+  return new Promise((resolve) => {
+    let settled = false
+    let child
+    const finish = (code) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(code)
+    }
+    const timer = setTimeout(() => {
+      try {
+        child?.kill("SIGKILL")
+      } catch {
+        // Already gone.
+      }
+      finish(-1)
+    }, timeoutMs)
+    timer.unref?.()
+    try {
+      child = spawn("ssh", args, { stdio: "ignore" })
+    } catch {
+      finish(-1)
+      return
+    }
+    child.once("error", () => finish(-1))
+    child.once("close", (code) => finish(typeof code === "number" ? code : -1))
+  })
+}
+
+/**
+ * One persistent SSH connection (ControlMaster) per workspace target.
+ *
+ * Opening an OpenSSH process per preview TCP channel creates a fresh login
+ * handshake for every asset; a dev page with dozens of modules fires them in
+ * parallel and trips the workspace sshd's MaxStartups throttling, which drops
+ * logins and turns module requests into "socket hang up" 502s. Establish the
+ * master once (serialized), then let each -W/exec client ride that connection.
+ */
+function ensureControlMaster({ workspaceId, privateKey, sshHost, sshPort }) {
+  const controlPath = controlPathFor(workspaceId, privateKey, sshHost, sshPort)
+  masterTargets.set(controlPath, `dev@${sshHost}`)
+  masterLastUsed.set(controlPath, Date.now())
+  if (masterReady.has(controlPath)) {
+    try {
+      if (fs.existsSync(controlPath)) return Promise.resolve(controlPath)
+    } catch {
+      // Fall through and rebuild the master.
+    }
+    masterReady.delete(controlPath)
+  }
+  const pending = masterPromises.get(controlPath)
+  if (pending) return pending
+  const promise = (async () => {
+    const target = `dev@${sshHost}`
+    const checked = await sshExitCode([
+      "-O",
+      "check",
+      "-o",
+      `ControlPath=${controlPath}`,
+      target,
+    ])
+    if (checked === 0 && fs.existsSync(controlPath)) {
+      masterReady.add(controlPath)
+      return controlPath
+    }
+    try {
+      fs.rmSync(controlPath, { force: true })
+    } catch {
+      // Ignore a stale socket.
+    }
+    const keyPath = writeTempKey(privateKey)
+    try {
+      await new Promise((resolve, reject) => {
+        const child = spawn(
+          "ssh",
+          [
+            ...sshBaseArgs(keyPath, sshPort),
+            "-M",
+            "-N",
+            "-f",
+            "-o",
+            `ControlPath=${controlPath}`,
+            target,
+          ],
+          { stdio: ["ignore", "ignore", "ignore"] },
+        )
+        child.once("error", reject)
+        child.once("close", (code) => {
+          if (code === 0) resolve()
+          else reject(new Error("workspace ssh master failed to start"))
+        })
+      })
+    } finally {
+      removeFile(keyPath)
+    }
+    if (!fs.existsSync(controlPath)) {
+      throw new Error("workspace ssh master socket missing")
+    }
+    masterReady.add(controlPath)
+    return controlPath
+  })().finally(() => {
+    masterPromises.delete(controlPath)
+  })
+  masterPromises.set(controlPath, promise)
+  return promise
+}
+
+const masterSweeper = setInterval(() => {
+  const now = Date.now()
+  for (const [controlPath, lastUsed] of [...masterLastUsed]) {
+    if ((masterActive.get(controlPath) || 0) > 0) continue
+    if (now - lastUsed < MASTER_IDLE_MS) continue
+    const target = masterTargets.get(controlPath) ?? "dev@127.0.0.1"
+    masterLastUsed.delete(controlPath)
+    masterReady.delete(controlPath)
+    masterTargets.delete(controlPath)
+    if (!fs.existsSync(controlPath)) continue
+    void sshExitCode(["-O", "exit", "-o", `ControlPath=${controlPath}`, target], 2_000)
+  }
+}, 60_000)
+masterSweeper.unref?.()
+
 function runEdgeSession(url, config) {
   return new Promise((resolve) => {
     let settled = false
@@ -142,6 +305,8 @@ function runEdgeSession(url, config) {
       resolve()
     }
     const streams = new Map()
+    let pendingOpens = 0
+    const cancelledOpens = new Set()
     let socket
     try {
       socket = new WebSocket(url)
@@ -182,6 +347,7 @@ function runEdgeSession(url, config) {
         // Already exited.
       }
       removeFile(entry.keyPath)
+      releaseMaster(entry.controlPath)
     }
     const cleanup = () => {
       for (const [id, entry] of streams) {
@@ -192,7 +358,9 @@ function runEdgeSession(url, config) {
           // Already exited.
         }
         removeFile(entry.keyPath)
+        releaseMaster(entry.controlPath)
       }
+      cancelledOpens.clear()
       try {
         socket?.close()
       } catch {
@@ -237,7 +405,7 @@ function runEdgeSession(url, config) {
           if (
             !Number.isInteger(id) ||
             id <= 0 ||
-            streams.size >= MAX_STREAMS ||
+            streams.size + pendingOpens >= MAX_STREAMS ||
             typeof message.sshHost !== "string" ||
             !message.sshHost ||
             !Number.isInteger(Number(message.sshPort)) ||
@@ -250,45 +418,77 @@ function runEdgeSession(url, config) {
             sendJson({ type: "open-error", id, message: "invalid open request" })
             return
           }
-          let keyPath
-          try {
-            keyPath = writeTempKey(message.workspaceSshPrivateKey)
-          } catch {
-            sendJson({ type: "open-error", id, message: "could not stage workspace key" })
-            return
+          pendingOpens += 1
+          let pendingReleased = false
+          const releasePending = () => {
+            if (pendingReleased) return
+            pendingReleased = true
+            pendingOpens -= 1
           }
-          const args = [
-            ...sshBaseArgs(keyPath, Number(message.sshPort)),
-            "-W",
-            `${message.destHost}:${Number(message.destPort)}`,
-            `dev@${message.sshHost}`,
-          ]
-          const child = spawn("ssh", args, { stdio: ["pipe", "pipe", "pipe"] })
-          const entry = { child, keyPath, opened: false }
-          streams.set(id, entry)
-          child.once("spawn", () => {
-            entry.opened = true
-            sendJson({ type: "open-ok", id })
-          })
-          child.once("error", (error) => {
-            if (!entry.opened) {
-              sendJson({ type: "open-error", id, message: "ssh spawn failed" })
+          void (async () => {
+            let keyPath
+            let controlPath
+            let retained = false
+            try {
+              controlPath = await ensureControlMaster({
+                workspaceId:
+                  typeof message.workspaceId === "string" ? message.workspaceId : "",
+                privateKey: message.workspaceSshPrivateKey,
+                sshHost: message.sshHost,
+                sshPort: Number(message.sshPort),
+              })
+              if (cancelledOpens.delete(id)) {
+                releasePending()
+                return
+              }
+              if (streams.has(id)) throw new Error("duplicate stream")
+              retainMaster(controlPath)
+              retained = true
+              keyPath = writeTempKey(message.workspaceSshPrivateKey)
+              const args = [
+                ...sshBaseArgs(keyPath, Number(message.sshPort)),
+                "-o",
+                "ControlMaster=auto",
+                "-o",
+                `ControlPath=${controlPath}`,
+                "-W",
+                `${message.destHost}:${Number(message.destPort)}`,
+                `dev@${message.sshHost}`,
+              ]
+              const child = spawn("ssh", args, { stdio: ["pipe", "pipe", "pipe"] })
+              const entry = { child, keyPath, controlPath, opened: false }
+              streams.set(id, entry)
+              releasePending()
+              child.once("spawn", () => {
+                entry.opened = true
+                sendJson({ type: "open-ok", id })
+              })
+              child.once("error", (error) => {
+                if (!entry.opened) {
+                  sendJson({ type: "open-error", id, message: "ssh spawn failed" })
+                }
+                closeStream(id)
+                void error
+              })
+              child.stdout.on("data", (chunk) => sendBinary(id, chunk))
+              child.stdout.on("end", () => sendJson({ type: "close", id }))
+              child.stdin.on("error", () => undefined)
+              child.stderr.on("data", () => undefined)
+              child.on("close", () => {
+                if (!entry.opened) {
+                  sendJson({ type: "open-error", id, message: "ssh exited before opening" })
+                } else {
+                  sendJson({ type: "close", id })
+                }
+                closeStream(id)
+              })
+            } catch {
+              if (retained) releaseMaster(controlPath)
+              if (keyPath) removeFile(keyPath)
+              releasePending()
+              sendJson({ type: "open-error", id, message: "workspace ssh unavailable" })
             }
-            closeStream(id)
-            void error
-          })
-          child.stdout.on("data", (chunk) => sendBinary(id, chunk))
-          child.stdout.on("end", () => sendJson({ type: "close", id }))
-          child.stdin.on("error", () => undefined)
-          child.stderr.on("data", () => undefined)
-          child.on("close", () => {
-            if (!entry.opened) {
-              sendJson({ type: "open-error", id, message: "ssh exited before opening" })
-            } else {
-              sendJson({ type: "close", id })
-            }
-            closeStream(id)
-          })
+          })()
           return
         }
         case "exec": {
@@ -307,50 +507,83 @@ function runEdgeSession(url, config) {
             sendJson({ type: "exec-error", id, message: "invalid exec request" })
             return
           }
-          let keyPath
-          try {
-            keyPath = writeTempKey(message.workspaceSshPrivateKey)
-          } catch {
-            sendJson({ type: "exec-error", id, message: "could not stage workspace key" })
-            return
-          }
-          const child = spawn(
-            "ssh",
-            [
-              ...sshBaseArgs(keyPath, Number(message.sshPort)),
-              `dev@${message.sshHost}`,
-              message.command,
-            ],
-            { stdio: ["ignore", "pipe", "pipe"] },
-          )
-          let stdout = ""
-          let truncated = false
-          const finishExec = (code, errorMessage) => {
-            removeFile(keyPath)
-            if (errorMessage) {
-              sendJson({ type: "exec-error", id, message: errorMessage })
-            } else {
-              sendJson({ type: "exec-ok", id, code, stdout: truncated ? "" : stdout })
+          void (async () => {
+            let keyPath
+            let controlPath
+            let retained = false
+            try {
+              controlPath = await ensureControlMaster({
+                workspaceId:
+                  typeof message.workspaceId === "string" ? message.workspaceId : "",
+                privateKey: message.workspaceSshPrivateKey,
+                sshHost: message.sshHost,
+                sshPort: Number(message.sshPort),
+              })
+              retainMaster(controlPath)
+              retained = true
+              keyPath = writeTempKey(message.workspaceSshPrivateKey)
+              const child = spawn(
+                "ssh",
+                [
+                  ...sshBaseArgs(keyPath, Number(message.sshPort)),
+                  "-o",
+                  "ControlMaster=auto",
+                  "-o",
+                  `ControlPath=${controlPath}`,
+                  `dev@${message.sshHost}`,
+                  message.command,
+                ],
+                { stdio: ["ignore", "pipe", "pipe"] },
+              )
+              let stdout = ""
+              let truncated = false
+              let finished = false
+              const finishExec = (code, errorMessage) => {
+                if (finished) return
+                finished = true
+                removeFile(keyPath)
+                if (retained) {
+                  retained = false
+                  releaseMaster(controlPath)
+                }
+                if (errorMessage) {
+                  sendJson({ type: "exec-error", id, message: errorMessage })
+                } else {
+                  sendJson({ type: "exec-ok", id, code, stdout: truncated ? "" : stdout })
+                }
+              }
+              child.once("error", () => finishExec(-1, "ssh spawn failed"))
+              child.stdout.on("data", (chunk) => {
+                if (truncated) return
+                stdout += chunk.toString("utf8")
+                if (stdout.length > MAX_EXEC_OUTPUT) {
+                  truncated = true
+                  stdout = ""
+                }
+              })
+              child.stderr.on("data", () => undefined)
+              child.on("close", (code) =>
+                finishExec(typeof code === "number" ? code : -1),
+              )
+            } catch {
+              if (retained) releaseMaster(controlPath)
+              if (keyPath) removeFile(keyPath)
+              sendJson({ type: "exec-error", id, message: "workspace ssh unavailable" })
             }
-          }
-          child.once("error", () => finishExec(-1, "ssh spawn failed"))
-          child.stdout.on("data", (chunk) => {
-            if (truncated) return
-            stdout += chunk.toString("utf8")
-            if (stdout.length > MAX_EXEC_OUTPUT) {
-              truncated = true
-              stdout = ""
-            }
-          })
-          child.stderr.on("data", () => undefined)
-          child.on("close", (code) => finishExec(typeof code === "number" ? code : -1))
+          })()
           return
         }
         case "data":
           return
         case "close": {
           const id = Number(message.id)
-          if (Number.isInteger(id)) closeStream(id)
+          if (!Number.isInteger(id)) return
+          if (streams.has(id)) {
+            closeStream(id)
+          } else if (pendingOpens > 0) {
+            if (cancelledOpens.size > 4096) cancelledOpens.clear()
+            cancelledOpens.add(id)
+          }
           return
         }
         default:
