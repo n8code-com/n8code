@@ -259,4 +259,22 @@ else
   rm -f /etc/n8code/sites.env
 fi
 
+# Reclaim disk left behind by image builds and updates: replaced
+# dev-workspace/site/relay/display images become dangling and BuildKit cache
+# grows with every rebuild. Prune only unreferenced images and build cache;
+# never prune containers or volumes so stopped workspaces, snapshots and site
+# rollback containers stay intact.
+prune_unused_docker_data() {
+  local output
+  output="$(docker image prune -f 2>/dev/null | tail -n 1 || true)"
+  if [ -n "$output" ]; then
+    log "Docker image cleanup: ${output}"
+  fi
+  output="$(docker builder prune -f 2>/dev/null | tail -n 1 || true)"
+  if [ -n "$output" ]; then
+    log "Docker build cache cleanup: ${output}"
+  fi
+}
+prune_unused_docker_data
+
 log "shared n8code features ready (${FEATURES:-none})"

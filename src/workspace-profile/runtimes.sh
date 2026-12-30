@@ -1,4 +1,20 @@
 # ---------------------------------------------------------------------------
+# Never write core dumps into workspace project folders
+# ---------------------------------------------------------------------------
+# A crashing dev server can drop a multi-GB core.<pid> file on the shared home
+# volume and fill the host disk. Disable core dumps for PAM sessions, login
+# shells and interactive bash (the Docker image also sets the container limit).
+install -d -m 0755 /etc/security/limits.d
+printf '%s\n' '* soft core 0' '* hard core 0' > /etc/security/limits.d/99-n8code-nocore.conf
+chmod 0644 /etc/security/limits.d/99-n8code-nocore.conf
+if [ -f /etc/profile.d/n8code-core.sh ] && ! grep -qxF 'ulimit -c 0 2>/dev/null || true' /etc/profile.d/n8code-core.sh; then
+  printf '%s\n' 'ulimit -c 0 2>/dev/null || true' >> /etc/profile.d/n8code-core.sh
+fi
+if [ -f /etc/bash.bashrc ] && ! grep -qxF 'ulimit -c 0 2>/dev/null || true' /etc/bash.bashrc; then
+  printf '%s\n' 'ulimit -c 0 2>/dev/null || true' >> /etc/bash.bashrc
+fi
+
+# ---------------------------------------------------------------------------
 # Agent CLIs: installed on demand, never baked into the image
 # ---------------------------------------------------------------------------
 # Older images shipped opencode-ai globally, so the Agent tab always used that

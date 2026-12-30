@@ -85,8 +85,16 @@ RUN printf '%s\n' 'export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local
       'export RUSTUP_HOME="$HOME/.rustup"' \
       'export DOTNET_CLI_HOME="$HOME/.dotnet"' \
       'export NUGET_PACKAGES="$HOME/.nuget/packages"' \
+      'ulimit -c 0 2>/dev/null || true' \
       > /etc/profile.d/n8code-core.sh \
  && chmod 0644 /etc/profile.d/n8code-core.sh
+
+# Never write core dumps into project folders: a crashed Node/Next process can
+# drop a multi-GB core.<pid> file that fills the shared host disk.
+RUN install -d -m 0755 /etc/security/limits.d \
+ && printf '%s\n' '* soft core 0' '* hard core 0' > /etc/security/limits.d/99-n8code-nocore.conf \
+ && chmod 0644 /etc/security/limits.d/99-n8code-nocore.conf \
+ && printf '\n# N8code: never dump core files into project folders.\nulimit -c 0 2>/dev/null || true\n' >> /etc/bash.bashrc
 
 # sshd listens on 22 (the relay's ssh tunnel target) and 12222 (the direct
 # workspace transport port).

@@ -35,6 +35,32 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+function sshForwardDestination(host, port) {
+  const value = String(host)
+  if (value.includes(":") && !value.startsWith("[")) {
+    return `[${value}]:${Number(port)}`
+  }
+  return `${value}:${Number(port)}`
+}
+
+// OpenSSH prints channel-open failures to stderr just before the -W child exits
+// (for example "channel 0: open failed: connect failed: Connection refused").
+// Keep that reason so the edge can report a stopped dev server accurately
+// instead of turning it into an opaque socket hang up.
+function streamFailureMessage(stderr) {
+  const text = String(stderr || "")
+  if (!text) return ""
+  const line = text
+    .split(/\r?\n/)
+    .map((entry) => entry.trim())
+    .find((entry) =>
+      /channel \d+: open failed: connect failed:.*(connection refused|no route to host|network is unreachable|timed out)/i.test(
+        entry,
+      ),
+    )
+  return line ? line.slice(0, 400) : ""
+}
+
 function parseEnvText(text) {
   const values = {}
   for (const line of text.split(/\r?\n/)) {
@@ -340,6 +366,7 @@ function runEdgeSession(url, config) {
     const closeStream = (streamId) => {
       const entry = streams.get(streamId)
       if (!entry) return
+      entry.closed = true
       streams.delete(streamId)
       try {
         entry.child.kill("SIGTERM")
@@ -351,6 +378,7 @@ function runEdgeSession(url, config) {
     }
     const cleanup = () => {
       for (const [id, entry] of streams) {
+        entry.closed = true
         streams.delete(id)
         try {
           entry.child.kill("SIGTERM")
@@ -452,11 +480,18 @@ function runEdgeSession(url, config) {
                 "-o",
                 `ControlPath=${controlPath}`,
                 "-W",
-                `${message.destHost}:${Number(message.destPort)}`,
+                sshForwardDestination(message.destHost, message.destPort),
                 `dev@${message.sshHost}`,
               ]
               const child = spawn("ssh", args, { stdio: ["pipe", "pipe", "pipe"] })
-              const entry = { child, keyPath, controlPath, opened: false }
+              const entry = {
+                child,
+                keyPath,
+                controlPath,
+                opened: false,
+                closed: false,
+              }
+              let stderrText = ""
               streams.set(id, entry)
               releasePending()
               child.once("spawn", () => {
@@ -464,19 +499,38 @@ function runEdgeSession(url, config) {
                 sendJson({ type: "open-ok", id })
               })
               child.once("error", (error) => {
+                if (entry.closed) return
                 if (!entry.opened) {
                   sendJson({ type: "open-error", id, message: "ssh spawn failed" })
+                } else {
+                  sendJson({
+                    type: "stream-error",
+                    id,
+                    message:
+                      error instanceof Error && error.message
+                        ? error.message
+                        : "ssh stream failed",
+                  })
                 }
                 closeStream(id)
-                void error
               })
               child.stdout.on("data", (chunk) => sendBinary(id, chunk))
-              child.stdout.on("end", () => sendJson({ type: "close", id }))
               child.stdin.on("error", () => undefined)
-              child.stderr.on("data", () => undefined)
+              child.stderr.on("data", (chunk) => {
+                if (stderrText.length >= 2048) return
+                stderrText = (stderrText + chunk.toString("utf8")).slice(0, 2048)
+              })
               child.on("close", () => {
+                if (entry.closed) return
+                const failure = streamFailureMessage(stderrText)
                 if (!entry.opened) {
-                  sendJson({ type: "open-error", id, message: "ssh exited before opening" })
+                  sendJson({
+                    type: "open-error",
+                    id,
+                    message: failure || "ssh exited before opening",
+                  })
+                } else if (failure) {
+                  sendJson({ type: "stream-error", id, message: failure })
                 } else {
                   sendJson({ type: "close", id })
                 }

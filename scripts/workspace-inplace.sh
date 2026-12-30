@@ -20,7 +20,7 @@
 set -u
 export DEBIAN_FRONTEND=noninteractive
 
-VERSION="${N8CODE_PROFILE_VERSION:-2026.12.30-home-owners}"
+VERSION="${N8CODE_PROFILE_VERSION:-2026.12.30-no-core-dumps}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
 
@@ -101,6 +101,22 @@ if [ -d /home/dev/workspace ]; then
     log "migrated project metadata in $(basename "$project_dir") to .n8code"
   done < <(find /home/dev/workspace -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null)
 fi
+# ---------------------------------------------------------------------------
+# Never write core dumps into workspace project folders
+# ---------------------------------------------------------------------------
+# A crashing dev server can drop a multi-GB core.<pid> file on the shared home
+# volume and fill the host disk. Disable core dumps for PAM sessions, login
+# shells and interactive bash (the Docker image also sets the container limit).
+install -d -m 0755 /etc/security/limits.d
+printf '%s\n' '* soft core 0' '* hard core 0' > /etc/security/limits.d/99-n8code-nocore.conf
+chmod 0644 /etc/security/limits.d/99-n8code-nocore.conf
+if [ -f /etc/profile.d/n8code-core.sh ] && ! grep -qxF 'ulimit -c 0 2>/dev/null || true' /etc/profile.d/n8code-core.sh; then
+  printf '%s\n' 'ulimit -c 0 2>/dev/null || true' >> /etc/profile.d/n8code-core.sh
+fi
+if [ -f /etc/bash.bashrc ] && ! grep -qxF 'ulimit -c 0 2>/dev/null || true' /etc/bash.bashrc; then
+  printf '%s\n' 'ulimit -c 0 2>/dev/null || true' >> /etc/bash.bashrc
+fi
+
 # ---------------------------------------------------------------------------
 # Agent CLIs: installed on demand, never baked into the image
 # ---------------------------------------------------------------------------
