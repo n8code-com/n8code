@@ -20,6 +20,13 @@ if [ -f "$SCRIPT_DIR/n8code-ui.sh" ]; then
   # shellcheck disable=SC1091
   . "$SCRIPT_DIR/n8code-ui.sh"
 fi
+if ! declare -F n8code_apt_get >/dev/null 2>&1; then
+  N8CODE_APT_LOCK_TIMEOUT="${N8CODE_APT_LOCK_TIMEOUT:-1800}"
+  n8code_apt_get() {
+    DEBIAN_FRONTEND=noninteractive apt-get \
+      -o "DPkg::Lock::Timeout=${N8CODE_APT_LOCK_TIMEOUT}" "$@"
+  }
+fi
 
 # shellcheck disable=SC1091
 . /etc/os-release
@@ -171,11 +178,11 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && systemctl
   fi
   if ! command -v criu >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
-    if ! apt-get install -y criu >/dev/null 2>&1; then
-      apt-get install -y software-properties-common >/dev/null 2>&1 || true
+    if ! n8code_apt_get install -y criu >/dev/null 2>&1; then
+      n8code_apt_get install -y software-properties-common >/dev/null 2>&1 || true
       add-apt-repository -y ppa:criu/ppa >/dev/null 2>&1 || true
-      apt-get update -qq || true
-      apt-get install -y criu >/dev/null 2>&1 || true
+      n8code_apt_get update -qq || true
+      n8code_apt_get install -y criu >/dev/null 2>&1 || true
     fi
   fi
   if id -u "$HOST_USER" >/dev/null 2>&1; then
@@ -207,8 +214,8 @@ if declare -F n8code_apt_update >/dev/null 2>&1 && [ -n "${N8CODE_UI_EVENTS:-}" 
   n8code_apt_update "Refreshing package lists" || true
   n8code_apt_install "Installing packages" ca-certificates curl gnupg || exit 1
 else
-  apt-get update -qq
-  apt-get install -y ca-certificates curl gnupg >/dev/null
+  n8code_apt_get update -qq
+  n8code_apt_get install -y ca-certificates curl gnupg >/dev/null
 fi
 
 install -m 0755 -d /etc/apt/keyrings
@@ -224,7 +231,7 @@ pin_docker_repo() {
   local repo_dist="$1" repo_codename="$2" repo_version="$3"
   echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${repo_dist} ${repo_codename} stable" \
     > /etc/apt/sources.list.d/docker.list
-  apt-get update -qq 2>/dev/null || return 1
+  n8code_apt_get update -qq 2>/dev/null || return 1
   version="$(apt-cache madison docker-ce \
     | grep -oE "5:27\.[0-9]+\.[0-9]+-[0-9]+~${repo_dist}\.${repo_version}~${repo_codename}" \
     | head -1 || true)"
@@ -243,7 +250,7 @@ fi
 if declare -F n8code_apt_install >/dev/null 2>&1 && [ -n "${N8CODE_UI_EVENTS:-}" ]; then
   n8code_apt_install "Installing packages" "docker-ce=${version}" "docker-ce-cli=${version}" containerd.io || exit 1
 else
-  apt-get install -y "docker-ce=${version}" "docker-ce-cli=${version}" containerd.io >/dev/null
+  n8code_apt_get install -y "docker-ce=${version}" "docker-ce-cli=${version}" containerd.io >/dev/null
 fi
 
 if ! command -v criu >/dev/null 2>&1; then
@@ -251,15 +258,15 @@ if ! command -v criu >/dev/null 2>&1; then
     n8code_apt_install "Installing packages" criu || {
       n8code_apt_install "Installing packages" software-properties-common || true
       add-apt-repository -y ppa:criu/ppa >/dev/null 2>&1 || true
-      apt-get update -qq || true
+      n8code_apt_get update -qq || true
       n8code_apt_install "Installing packages" criu || exit 1
     }
   else
-    if ! apt-get install -y criu >/dev/null 2>&1; then
-      apt-get install -y software-properties-common >/dev/null 2>&1 || true
+    if ! n8code_apt_get install -y criu >/dev/null 2>&1; then
+      n8code_apt_get install -y software-properties-common >/dev/null 2>&1 || true
       add-apt-repository -y ppa:criu/ppa >/dev/null 2>&1 || true
-      apt-get update -qq
-      apt-get install -y criu
+      n8code_apt_get update -qq
+      n8code_apt_get install -y criu
     fi
   fi
 fi

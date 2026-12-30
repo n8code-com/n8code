@@ -277,8 +277,10 @@ pkg_update() {
     debian)
       if declare -F n8code_apt_update >/dev/null 2>&1; then
         n8code_apt_update "Refreshing package lists" || return $?
+      elif declare -F n8code_apt_get >/dev/null 2>&1; then
+        n8code_apt_get update
       else
-        apt-get update
+        apt-get -o "DPkg::Lock::Timeout=${N8CODE_APT_LOCK_TIMEOUT:-1800}" update
       fi
       ;;
     rhel) if command -v dnf >/dev/null 2>&1; then dnf -y makecache; else yum -y makecache; fi ;;
@@ -291,8 +293,12 @@ pkg_install() {
     debian)
       if declare -F n8code_apt_install >/dev/null 2>&1; then
         n8code_apt_install "Installing packages" "$@"
+      elif declare -F n8code_apt_get >/dev/null 2>&1; then
+        n8code_apt_get install -y --no-install-recommends "$@"
       else
-        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
+        DEBIAN_FRONTEND=noninteractive apt-get \
+          -o "DPkg::Lock::Timeout=${N8CODE_APT_LOCK_TIMEOUT:-1800}" \
+          install -y --no-install-recommends "$@"
       fi
       ;;
     rhel) if command -v dnf >/dev/null 2>&1; then dnf install -y "$@"; else yum install -y "$@"; fi ;;

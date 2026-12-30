@@ -12,6 +12,16 @@
 # Without N8CODE_UI_EVENTS (non-interactive runs, `install-host.sh` run by
 # hand) every helper is a no-op and the normal output is printed.
 
+# apt lock handling. unattended-upgrades runs shortly after boot and can hold
+# /var/lib/dpkg/lock-frontend for several minutes; apt-get's lock timeout makes
+# install/update wait for it instead of failing the host install. Override with
+# N8CODE_APT_LOCK_TIMEOUT (seconds, default 30 minutes).
+N8CODE_APT_LOCK_TIMEOUT="${N8CODE_APT_LOCK_TIMEOUT:-1800}"
+n8code_apt_get() {
+  DEBIAN_FRONTEND=noninteractive apt-get \
+    -o "DPkg::Lock::Timeout=${N8CODE_APT_LOCK_TIMEOUT}" "$@"
+}
+
 # Sanitize one field of an event line. Newlines and the pipe delimiter would
 # corrupt the line structure, so only per-field values are passed through this;
 # the delimiters joining the fields stay intact.
@@ -77,18 +87,18 @@ n8code_apt_install() {
   shift
   local log="${N8CODE_LOG_FILE:-}"
   if [ -z "${N8CODE_UI_EVENTS:-}" ] || [ -z "$log" ]; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
+    n8code_apt_get install -y --no-install-recommends "$@"
     return
   fi
   n8code_ui_detail "$label"
   local total=0 baseline=0
-  total="$(DEBIAN_FRONTEND=noninteractive apt-get -s install -y --no-install-recommends "$@" 2>/dev/null \
+  total="$(n8code_apt_get -s install -y --no-install-recommends "$@" 2>/dev/null \
     | grep -c '^Inst ' || true)"
   [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null || total="$#"
   baseline="$(grep -c '^Setting up ' "$log" 2>/dev/null || true)"
   [ -n "$baseline" ] || baseline=0
   n8code_ui_progress 0 "$total" "Preparing packages"
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@" >>"$log" 2>&1 &
+  n8code_apt_get install -y --no-install-recommends "$@" >>"$log" 2>&1 &
   local pid=$! rc=0 done_count=0 line
   while kill -0 "$pid" 2>/dev/null; do
     done_count="$(grep -c '^Setting up ' "$log" 2>/dev/null || true)"
@@ -113,11 +123,11 @@ n8code_apt_update() {
   local label="${1:-Refreshing package lists}"
   local log="${N8CODE_LOG_FILE:-}"
   if [ -z "${N8CODE_UI_EVENTS:-}" ] || [ -z "$log" ]; then
-    DEBIAN_FRONTEND=noninteractive apt-get update
+    n8code_apt_get update
     return
   fi
   n8code_ui_progress 0 0 "$label"
-  DEBIAN_FRONTEND=noninteractive apt-get update >>"$log" 2>&1 &
+  n8code_apt_get update >>"$log" 2>&1 &
   local pid=$! rc=0
   while kill -0 "$pid" 2>/dev/null; do
     sleep 0.2

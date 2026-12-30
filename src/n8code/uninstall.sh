@@ -191,7 +191,7 @@ run_uninstall() {
       log "Purging the docker packages"
       systemctl disable --now docker docker.socket containerd >/dev/null 2>&1 || true
       if command -v apt-get >/dev/null 2>&1; then
-        apt-get remove --purge -y docker-ce docker-ce-cli containerd.io \
+        apt-get -o "DPkg::Lock::Timeout=${N8CODE_APT_LOCK_TIMEOUT:-1800}" remove --purge -y docker-ce docker-ce-cli containerd.io \
           docker-buildx-plugin docker-compose-plugin docker.io criu >/dev/null 2>&1 \
           || warn "Could not purge docker"
       fi

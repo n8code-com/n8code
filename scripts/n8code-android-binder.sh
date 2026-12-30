@@ -18,9 +18,22 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "$SCRIPT_DIR/n8code-ui.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/n8code-ui.sh"
+fi
+if ! declare -F n8code_apt_get >/dev/null 2>&1; then
+  N8CODE_APT_LOCK_TIMEOUT="${N8CODE_APT_LOCK_TIMEOUT:-1800}"
+  n8code_apt_get() {
+    DEBIAN_FRONTEND=noninteractive apt-get \
+      -o "DPkg::Lock::Timeout=${N8CODE_APT_LOCK_TIMEOUT}" "$@"
+  }
+fi
+
 # Standalone runs can warm the cached Ubuntu apt mirror; install-host already
 # probed it. Keeps Docker builds accelerated without probing per build.
-MIRROR_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/n8code-mirrors.sh"
+MIRROR_HELPER="$SCRIPT_DIR/n8code-mirrors.sh"
 if [ -f "$MIRROR_HELPER" ] && [ ! -f /etc/n8code/mirror.env ] && command -v curl >/dev/null 2>&1; then
   bash "$MIRROR_HELPER" configure apt >/dev/null 2>&1 || true
 fi
@@ -42,7 +55,7 @@ load_binder() {
     local kernel pkg
     kernel="$(uname -r)"
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq >/dev/null 2>&1 || true
+    n8code_apt_get update -qq >/dev/null 2>&1 || true
     for pkg in \
       "linux-modules-extra-${kernel}" \
       "linux-modules-extra-virtual" \
@@ -51,7 +64,7 @@ load_binder() {
         continue
       fi
       log "installing kernel module package ${pkg}"
-      apt-get install -y --no-install-recommends "$pkg" >/dev/null 2>&1 || continue
+      n8code_apt_get install -y --no-install-recommends "$pkg" >/dev/null 2>&1 || continue
       depmod -a >/dev/null 2>&1 || true
       try_modprobe && return 0
     done

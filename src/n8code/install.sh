@@ -139,8 +139,8 @@ if ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 || ! com
   export DEBIAN_FRONTEND=noninteractive
   case "${ID:-}" in
     ubuntu|debian|linuxmint|pop)
-      apt-get update >/dev/null 2>&1 || true
-      apt-get install -y --no-install-recommends ca-certificates curl git jq coreutils >/dev/null 2>&1
+      apt-get -o "DPkg::Lock::Timeout=${N8CODE_APT_LOCK_TIMEOUT:-1800}" update >/dev/null 2>&1 || true
+      apt-get -o "DPkg::Lock::Timeout=${N8CODE_APT_LOCK_TIMEOUT:-1800}" install -y --no-install-recommends ca-certificates curl git jq coreutils >/dev/null 2>&1
       ;;
     fedora|rhel|centos|almalinux|rocky|ol)
       dnf install -y ca-certificates curl git jq coreutils >/dev/null 2>&1
@@ -149,7 +149,7 @@ if ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 || ! com
       pacman -Sy --noconfirm ca-certificates curl git jq coreutils >/dev/null 2>&1
       ;;
     *)
-      apt-get update >/dev/null 2>&1 && apt-get install -y --no-install-recommends ca-certificates curl git jq coreutils >/dev/null 2>&1
+      apt-get -o "DPkg::Lock::Timeout=${N8CODE_APT_LOCK_TIMEOUT:-1800}" update >/dev/null 2>&1 && apt-get -o "DPkg::Lock::Timeout=${N8CODE_APT_LOCK_TIMEOUT:-1800}" install -y --no-install-recommends ca-certificates curl git jq coreutils >/dev/null 2>&1
       ;;
   esac
 fi
