@@ -20,7 +20,7 @@
 set -u
 export DEBIAN_FRONTEND=noninteractive
 
-VERSION="${N8CODE_PROFILE_VERSION:-2026.12.30-dot-n8code-owner}"
+VERSION="${N8CODE_PROFILE_VERSION:-2026.12.30-home-owners}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
 
