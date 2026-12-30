@@ -1,4 +1,7 @@
 run_reboot() {
+  mkdir -p /run/lock
+  exec 9>/run/lock/n8code-host.lock
+  flock -n 9 || die "Another n8code host operation is already running"
   [ "$(id -u)" -eq 0 ] || die "Run as root: sudo n8code reboot"
   [ "$#" -eq 0 ] || die "Unknown option: $1 (use --help)"
   log "Rebooting this server in 2 seconds"

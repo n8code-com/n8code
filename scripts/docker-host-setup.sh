@@ -33,6 +33,58 @@ esac
 
 HOST_USER="${N8CODE_SSH_USER:-n8code}"
 
+docker_has_containers() {
+  command -v docker >/dev/null 2>&1 || return 1
+  docker info >/dev/null 2>&1 || return 1
+  local any
+  any="$(docker ps -aq 2>/dev/null | head -1 || true)"
+  [ -n "$any" ]
+}
+
+merge_daemon_json_experimental() {
+  local file=/etc/docker/daemon.json
+  mkdir -p /etc/docker
+  if [ ! -s "$file" ]; then
+    printf '{"experimental": true}\n' > "$file"
+    return 0
+  fi
+  if grep -Eq '"experimental"[[:space:]]*:[[:space:]]*true' "$file"; then
+    return 0
+  fi
+  if command -v jq >/dev/null 2>&1; then
+    local tmp
+    tmp="$(mktemp /etc/docker/daemon.json.XXXXXX)"
+    if jq '.experimental = true' "$file" >"$tmp"; then
+      chmod 0644 "$tmp"
+      mv -f "$tmp" "$file"
+      return 0
+    fi
+    rm -f "$tmp"
+  elif command -v python3 >/dev/null 2>&1; then
+    local tmp
+    tmp="$(mktemp /etc/docker/daemon.json.XXXXXX)"
+    if python3 - "$file" "$tmp" <<'PYEOF'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    data = json.load(fh)
+if not isinstance(data, dict):
+    raise SystemExit(1)
+data["experimental"] = True
+with open(sys.argv[2], "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2)
+    fh.write("\n")
+PYEOF
+    then
+      chmod 0644 "$tmp"
+      mv -f "$tmp" "$file"
+      return 0
+    fi
+    rm -f "$tmp"
+  fi
+  echo "docker-host-setup: cannot merge ${file} without jq/python3; leaving it unchanged" >&2
+  return 1
+}
+
 # Standalone runs (outside install-host) can warm the cached Ubuntu apt mirror
 # so later Docker builds use the fastest one. install-host already probed it.
 MIRROR_HELPER="$SCRIPT_DIR/n8code-mirrors.sh"
@@ -45,6 +97,17 @@ fi
 SWAP_HELPER="$SCRIPT_DIR/swap-setup.sh"
 if [ -f "$SWAP_HELPER" ]; then
   bash "$SWAP_HELPER" || echo "docker-host-setup: swap setup failed; continuing without new swap" >&2
+fi
+
+# FUSE device for unprivileged Docker workspaces: cross-server shared folders
+# mount sshfs inside the container through a short-lived control-plane exec.
+# The container receives only /dev/fuse; normal processes stay unprivileged.
+# Applied before the readiness fast path so existing hosts pick it up on
+# update without restarting dockerd.
+modprobe fuse >/dev/null 2>&1 || true
+if [ ! -e /dev/fuse ] && [ -e /sys/class/misc/fuse/dev ]; then
+  mkdir -p /dev
+  mknod -m 666 /dev/fuse c 10 229 2>/dev/null || true
 fi
 
 # CRIU checkpoint settings for whole-workspace hibernate: allow established
@@ -94,6 +157,49 @@ if docker_runtime_ready; then
   docker --version
   criu --version | head -1
   exit 0
+fi
+
+# A running dockerd that already has containers (especially n8code-ws-*) must
+# never be restarted or downgraded by an update: containers use --restart=no,
+# so restarting dockerd leaves every workspace stopped. Repair non-disruptive
+# configuration (CRIU files, daemon.json merge, docker group, CRIU package) and
+# warn instead of touching dockerd.
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && systemctl is-active --quiet docker; then
+  daemon_changed=0
+  if ! grep -Eq '"experimental"[[:space:]]*:[[:space:]]*true' /etc/docker/daemon.json 2>/dev/null; then
+    if merge_daemon_json_experimental; then daemon_changed=1; fi
+  fi
+  if ! command -v criu >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    if ! apt-get install -y criu >/dev/null 2>&1; then
+      apt-get install -y software-properties-common >/dev/null 2>&1 || true
+      add-apt-repository -y ppa:criu/ppa >/dev/null 2>&1 || true
+      apt-get update -qq || true
+      apt-get install -y criu >/dev/null 2>&1 || true
+    fi
+  fi
+  if id -u "$HOST_USER" >/dev/null 2>&1; then
+    usermod -aG docker "$HOST_USER" 2>/dev/null || true
+  fi
+  if ! grep -q 'version 27\.' <<<"$(docker --version 2>/dev/null)"; then
+    if docker_has_containers; then
+      echo "docker-host-setup: Docker $(docker --version 2>/dev/null) differs from the supported 27.x, but containers exist; skipping disruptive Docker change during update" >&2
+      exit 0
+    fi
+  else
+    if [ "$daemon_changed" = "1" ]; then
+      if docker_has_containers; then
+        echo "docker-host-setup: daemon.json updated (experimental=true) but dockerd was not restarted because containers exist; restart dockerd during a maintenance window" >&2
+      else
+        systemctl restart docker
+        for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 2; done
+      fi
+    fi
+    echo "docker-host-setup: leaving running dockerd and workspace containers untouched"
+    docker --version
+    criu --version 2>/dev/null | head -1 || true
+    exit 0
+  fi
 fi
 
 export DEBIAN_FRONTEND=noninteractive
@@ -162,14 +268,18 @@ if declare -F n8code_ui_detail >/dev/null 2>&1; then
   n8code_ui_detail "Configuring the Docker daemon"
 fi
 mkdir -p /etc/docker /etc/criu /etc/sysctl.d
-printf '%s\n' '{"experimental": true}' > /etc/docker/daemon.json
+merge_daemon_json_experimental || printf '%s\n' '{"experimental": true}' > /etc/docker/daemon.json
 printf '%s\n' unprivileged tcp-established file-locks > /etc/criu/runc.conf
 printf 'kernel.io_uring_disabled = 2\n' > /etc/sysctl.d/99-n8code-criu.conf
 if [ -e /proc/sys/kernel/io_uring_disabled ]; then
   sysctl -q kernel.io_uring_disabled=2 >/dev/null 2>&1 || true
 fi
 systemctl enable docker
-systemctl restart docker
+if docker_has_containers; then
+  echo "docker-host-setup: containers exist; not restarting dockerd" >&2
+else
+  systemctl restart docker
+fi
 for _ in $(seq 1 30); do
   docker info >/dev/null 2>&1 && break
   sleep 2

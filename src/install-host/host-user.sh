@@ -98,6 +98,7 @@ SHARED_CONTAINERS_SETUP="$ENGINE_DIR/scripts/n8code-shared-containers.sh"
 if [ -f "$SHARED_CONTAINERS_SETUP" ]; then
   log "Ensuring selected shared n8code containers (${FEATURES:-none})"
   N8CODE_ENGINE_DIR="$ENGINE_DIR" N8CODE_FEATURES="$FEATURES" \
+    N8CODE_BROWSERS="$BROWSERS" \
     N8CODE_SITE_EDGE_PORT="$SITE_EDGE_PORT" N8CODE_EDGE_MODE="$EDGE_MODE" \
     N8CODE_EDGE_CONTAINER="$EDGE_CONTAINER" \
     bash "$SHARED_CONTAINERS_SETUP" || warn "Shared n8code features could not be fully prepared; check Docker on this host"
@@ -186,6 +187,7 @@ host_env_line N8CODE_SSH_USER "$SSH_USER"
 host_env_line N8CODE_DOCKER_RUNTIME "$DOCKER_RUNTIME"
 host_env_line N8CODE_DOCKER_VERSION "$DOCKER_VERSION"
 host_env_line N8CODE_FEATURES "$FEATURES"
+host_env_line N8CODE_BROWSERS "$BROWSERS"
 host_env_line N8CODE_SWAP_GB "$SWAP_EFFECTIVE_GB"
 host_env_line N8CODE_ZRAM "$SWAP_ZRAM"
 host_env_line N8CODE_ENGINE_VERSION "$ENGINE_VERSION"
@@ -233,6 +235,7 @@ fi
 log "n8code host ready"
 [ -n "$DOCKER_VERSION" ] && echo "Docker ${DOCKER_VERSION}"
 [ -n "$FEATURES" ] && echo "Features: ${FEATURES}" || echo "Features: none"
+[ -n "$BROWSERS" ] && echo "Browsers: ${BROWSERS}"
 if [ -n "$SWAP_EFFECTIVE_GB" ]; then
   echo "Swap: ${SWAP_EFFECTIVE_GB} GiB shared host swap (zram: ${SWAP_ZRAM:-0})"
 else

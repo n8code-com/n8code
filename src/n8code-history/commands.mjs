@@ -72,12 +72,7 @@ async function commandSave(args) {
   let lockHeld = false
 
   if (config.enabled) {
-    try {
-      writeJsonAtomic(SAVE_LOCK, { path: rel, at: Date.now() })
-      lockHeld = true
-    } catch {
-      // Locking is best effort; a failed lock only allows a watcher duplicate.
-    }
+    lockHeld = acquireSaveLock(rel)
   }
 
   try {
@@ -111,13 +106,7 @@ async function commandSave(args) {
     if (!unchanged) writeWorkspaceFile(abs, content, mode)
     return { ok: true, saved: true, unchanged, entry, warning }
   } finally {
-    if (lockHeld) {
-      try {
-        fs.unlinkSync(SAVE_LOCK)
-      } catch {
-        // Already gone.
-      }
-    }
+    if (lockHeld) releaseSaveLock(lockHeld)
   }
 }
 
@@ -414,12 +403,7 @@ function commandRestore(args) {
   let restored = null
   let lockHeld = false
   if (config.enabled) {
-    try {
-      writeJsonAtomic(SAVE_LOCK, { path: rel, at: Date.now() })
-      lockHeld = true
-    } catch {
-      // Locking is best effort.
-    }
+    lockHeld = acquireSaveLock(rel)
   }
   try {
     if (config.enabled) {
@@ -451,13 +435,7 @@ function commandRestore(args) {
     writeWorkspaceFile(abs, content, mode)
     return { ok: true, entry: restored }
   } finally {
-    if (lockHeld) {
-      try {
-        fs.unlinkSync(SAVE_LOCK)
-      } catch {
-        // Already gone.
-      }
-    }
+    if (lockHeld) releaseSaveLock(lockHeld)
   }
 }
 

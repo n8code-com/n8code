@@ -31,7 +31,7 @@ if [ ! -f /etc/ssl/private/ssl-cert-snakeoil.key ]; then
 fi
 chown dev:dev /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem 2>/dev/null || true
 chmod 0755 /etc/ssl/private 2>/dev/null || true
-runuser -u dev -- bash -c "printf 'n8codevnc\nn8codevnc\n' | kasmvncpasswd -u dev -w" >/dev/null 2>&1 || true
+pw="$(openssl rand -hex 16)"; runuser -u dev -- bash -c "printf '%s\n%s\n' '$pw' '$pw' | kasmvncpasswd -u dev -w" >/dev/null 2>&1 || true
 cat > /home/dev/.vnc/kasmvnc.yaml <<EOF
 network:
   protocol: http

@@ -339,9 +339,14 @@ fetch_engine() {
 }
 
 run_update() {
+  # One host mutation at a time across update, rollback, reboot and uninstall.
+  mkdir -p /run/lock
+  exec 9>/run/lock/n8code-host.lock
+  flock -n 9 || die "Another n8code host operation is already running"
   # --scope and the legacy --host-only/--all flags are accepted for sudoers
   # compatibility; Docker hosts always run the same full in-place core update.
-  local rollback=0 _scope="" features_arg="" features_set=0 swap_gb_arg="" swap_gb_set=0
+  local rollback=0 _scope="" features_arg="" features_set=0
+  local browsers_arg="" browsers_set=0 swap_gb_arg="" swap_gb_set=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --rollback) rollback=1; shift ;;
@@ -349,18 +354,21 @@ run_update() {
       --scope=*) _scope="${1#*=}"; shift ;;
       --features) features_arg="${2:-}"; features_set=1; shift 2 ;;
       --features=*) features_arg="${1#*=}"; features_set=1; shift ;;
+      --browsers) browsers_arg="${2:-}"; browsers_set=1; shift 2 ;;
+      --browsers=*) browsers_arg="${1#*=}"; browsers_set=1; shift ;;
       --swap-gb) swap_gb_arg="${2:-}"; swap_gb_set=1; shift 2 ;;
       --swap-gb=*) swap_gb_arg="${1#*=}"; swap_gb_set=1; shift ;;
       --host-only) _scope="host"; shift ;;
       --all) _scope="all"; shift ;;
-      *) shift ;;
+      *) die "Unknown option: $1 (use --help)" ;;
     esac
   done
   local host_env
   host_env="$(find_host_env)"
-  local saved_features="" saved_swap=""
+  local saved_features="" saved_browsers="" saved_swap=""
   if [ -f "$host_env" ]; then
     saved_features="$(grep -E '^N8CODE_FEATURES=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
+    saved_browsers="$(grep -E '^N8CODE_BROWSERS=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
     saved_swap="$(grep -E '^N8CODE_SWAP_GB=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
     # shellcheck disable=SC1090
     . "$host_env"
@@ -372,6 +380,13 @@ run_update() {
     [ -n "$features" ] || features="none"
   else
     features="${N8CODE_FEATURES:-$saved_features}"
+  fi
+  local browsers="$browsers_arg"
+  # `--browsers none` explicitly clears desktop browsers; omitted preserves.
+  if [ "$browsers_set" = "1" ]; then
+    [ -n "$browsers" ] || browsers="none"
+  else
+    browsers="${N8CODE_BROWSERS:-$saved_browsers}"
   fi
   local swap_gb=""
   if [ "$swap_gb_set" = "1" ]; then
@@ -453,15 +468,31 @@ run_update() {
   if [ -n "$features" ]; then
     installer_args+=(--features "$features")
   fi
+  if [ -n "$browsers" ]; then
+    installer_args+=(--browsers "$browsers")
+  else
+    installer_args+=(--browsers "")
+  fi
   if [ -n "$swap_gb" ]; then
     installer_args+=(--swap-gb "$swap_gb")
+  fi
+  local previous_active_version=""
+  if [ -f /etc/n8code/host.env ]; then
+    previous_active_version="$(grep -E '^N8CODE_ENGINE_VERSION=' /etc/n8code/host.env 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
   fi
   bash "$installer_path" "${installer_args[@]}" || fail_update "Host installer failed"
 
   # Atomic activation: existing workspaces already mount /opt/n8code/core
   # read-only and resolve helper paths through current/...
   stage_event activate "Activating core release ${STAGED_RELEASE_ID}"
-  activate_staged_release
+  if ! activate_staged_release; then
+    # Do not leave host.env claiming the new release while `current` still
+    # points at the old one.
+    if [ -f /etc/n8code/host.env ] && [ -n "$previous_active_version" ]; then
+      sed -i "s/^N8CODE_ENGINE_VERSION=.*/N8CODE_ENGINE_VERSION=${previous_active_version}/" /etc/n8code/host.env 2>/dev/null || true
+    fi
+    fail_update "Could not activate the staged core release"
+  fi
   stage_event finalize "Verifying the updated host"
 
   if [ "$docker_runtime" = "1" ]; then

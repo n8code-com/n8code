@@ -93,6 +93,8 @@ Install options:
   --admin-cidr CIDR       Extra fail2ban allow-list CIDR.
   --features LIST         Shared features to enable: sites, display, android
                           (comma separated; default: none).
+  --browsers LIST         Browsers to install in the shared display container:
+                          firefox, chrome, edge, opera (comma separated).
   --swap-gb N             Shared host disk swap target in GiB (default: half
                           of RAM clamped 2..8; 0 disables managed swap/zram).
   --yes                   Skip the confirmation prompt.
@@ -103,6 +105,9 @@ Update options:
   --features LIST         Shared features: sites, display, android, or none.
                           Pass none to remove all shared containers. Omitting
                           the flag keeps the features recorded in host.env.
+  --browsers LIST         Browsers for the shared display container: firefox,
+                          chrome, edge, opera, or none. Omitting the flag keeps
+                          the selection recorded in host.env.
   --swap-gb N             Shared host disk swap target in GiB. 0 disables
                           n8code-managed swap. Omitting the flag keeps the
                           value recorded in host.env (or uses the RAM default

@@ -40,6 +40,9 @@ EDGE_MODE="${N8CODE_EDGE_MODE:-auto}"
 FEATURES="${N8CODE_FEATURES:-}"
 FEATURES_SET=0
 [ -n "${N8CODE_FEATURES+x}" ] && [ -n "${N8CODE_FEATURES}" ] && FEATURES_SET=1
+BROWSERS="${N8CODE_BROWSERS:-}"
+BROWSERS_SET=0
+[ -n "${N8CODE_BROWSERS+x}" ] && [ -n "${N8CODE_BROWSERS}" ] && BROWSERS_SET=1
 SWAP_GB="${N8CODE_SWAP_GB:-}"
 SWAP_GB_SET=0
 [ -n "${N8CODE_SWAP_GB+x}" ] && [ -n "${N8CODE_SWAP_GB}" ] && SWAP_GB_SET=1
@@ -107,6 +110,27 @@ has_feature() {
   esac
 }
 
+# Canonical browser list installed in the shared display container.
+normalize_browsers() {
+  local raw="$1" token out=""
+  local IFS=', '
+  for token in $raw; do
+    case "$token" in
+      firefox|chrome|edge|opera) ;;
+      none|"") continue ;;
+      *) die "Unknown browser '${token}' (expected firefox, chrome, edge or opera)" ;;
+    esac
+    case ",${out}," in
+      *",${token},"*) ;;
+      *) [ -n "$out" ] && out="${out},${token}" || out="$token" ;;
+    esac
+  done
+  if [ -z "$out" ]; then
+    return 0
+  fi
+  printf '%s' "$out" | tr ',' '\n' | LC_ALL=C sort -u | paste -sd, -
+}
+
 usage() {
   cat <<'EOF'
 Usage: install-host.sh [options]
@@ -115,6 +139,9 @@ Options:
   --engine-dir PATH       Public engine checkout (default: script directory)
   --features LIST         Comma list of shared features to enable:
                           sites, display, android (default: none / preserved)
+  --browsers LIST         Comma list of browsers to install in the shared
+                          display container: firefox, chrome, edge, opera
+                          (default: none / preserved; requires display)
   --swap-gb N             Shared host disk swap target in GiB (0 disables
                           n8code-managed swap; omitted keeps host.env or
                           defaults to half of RAM clamped to 2..8 GiB)
@@ -138,6 +165,8 @@ while [ $# -gt 0 ]; do
     --engine-dir) ENGINE_DIR="$2"; shift 2 ;;
     --features) FEATURES="$2"; FEATURES_SET=1; shift 2 ;;
     --features=*) FEATURES="${1#*=}"; FEATURES_SET=1; shift ;;
+    --browsers) BROWSERS="$2"; BROWSERS_SET=1; shift 2 ;;
+    --browsers=*) BROWSERS="${1#*=}"; BROWSERS_SET=1; shift ;;
     --with-sites) FEATURES="${FEATURES:+$FEATURES,}sites"; FEATURES_SET=1; shift ;;
     --with-display) FEATURES="${FEATURES:+$FEATURES,}display"; FEATURES_SET=1; shift ;;
     --with-android) FEATURES="${FEATURES:+$FEATURES,}android"; FEATURES_SET=1; shift ;;
@@ -199,6 +228,19 @@ if [ "$UPDATE" = "1" ] && [ "$FEATURES_SET" = "0" ]; then
   fi
 fi
 FEATURES="$(normalize_features "$FEATURES")"
+
+# Preserve the saved browser selection when an update omits --browsers.
+if [ "$UPDATE" = "1" ] && [ "$BROWSERS_SET" = "0" ]; then
+  if [ -f "$HOST_ENV_FILE" ] && grep -q '^N8CODE_BROWSERS=' "$HOST_ENV_FILE" 2>/dev/null; then
+    BROWSERS="$(grep -E '^N8CODE_BROWSERS=' "$HOST_ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
+  fi
+fi
+BROWSERS="$(normalize_browsers "$BROWSERS")"
+# Browsers live in the shared display container; clearing display also clears
+# the browser selection so a core-only update stays core-only.
+if [ -n "$BROWSERS" ] && ! has_feature display; then
+  BROWSERS=""
+fi
 
 # Preserve the saved swap target when an update omits --swap-gb.
 if [ "$UPDATE" = "1" ] && [ "$SWAP_GB_SET" = "0" ] && [ -f "$HOST_ENV_FILE" ]; then
@@ -453,6 +495,7 @@ SHARED_CONTAINERS_SETUP="$ENGINE_DIR/scripts/n8code-shared-containers.sh"
 if [ -f "$SHARED_CONTAINERS_SETUP" ]; then
   log "Ensuring selected shared n8code containers (${FEATURES:-none})"
   N8CODE_ENGINE_DIR="$ENGINE_DIR" N8CODE_FEATURES="$FEATURES" \
+    N8CODE_BROWSERS="$BROWSERS" \
     N8CODE_SITE_EDGE_PORT="$SITE_EDGE_PORT" N8CODE_EDGE_MODE="$EDGE_MODE" \
     N8CODE_EDGE_CONTAINER="$EDGE_CONTAINER" \
     bash "$SHARED_CONTAINERS_SETUP" || warn "Shared n8code features could not be fully prepared; check Docker on this host"
@@ -541,6 +584,7 @@ host_env_line N8CODE_SSH_USER "$SSH_USER"
 host_env_line N8CODE_DOCKER_RUNTIME "$DOCKER_RUNTIME"
 host_env_line N8CODE_DOCKER_VERSION "$DOCKER_VERSION"
 host_env_line N8CODE_FEATURES "$FEATURES"
+host_env_line N8CODE_BROWSERS "$BROWSERS"
 host_env_line N8CODE_SWAP_GB "$SWAP_EFFECTIVE_GB"
 host_env_line N8CODE_ZRAM "$SWAP_ZRAM"
 host_env_line N8CODE_ENGINE_VERSION "$ENGINE_VERSION"
@@ -588,6 +632,7 @@ fi
 log "n8code host ready"
 [ -n "$DOCKER_VERSION" ] && echo "Docker ${DOCKER_VERSION}"
 [ -n "$FEATURES" ] && echo "Features: ${FEATURES}" || echo "Features: none"
+[ -n "$BROWSERS" ] && echo "Browsers: ${BROWSERS}"
 if [ -n "$SWAP_EFFECTIVE_GB" ]; then
   echo "Swap: ${SWAP_EFFECTIVE_GB} GiB shared host swap (zram: ${SWAP_ZRAM:-0})"
 else

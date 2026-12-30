@@ -1,4 +1,7 @@
 run_uninstall() {
+  mkdir -p /run/lock
+  exec 9>/run/lock/n8code-host.lock
+  flock -n 9 || die "Another n8code host operation is already running"
   local purge_packages=0 detached=0
   while [ $# -gt 0 ]; do
     case "$1" in

@@ -61,6 +61,12 @@ while [ "$STAGE_LOCKED" != "1" ]; do
     STAGE_LOCKED=1
     break
   fi
+  # Reclaim a lock left behind by a crashed build container/update.
+  if [ -d "$LOCK" ] && find "$LOCK" -maxdepth 0 -mmin +45 2>/dev/null | grep -q .; then
+    log "reclaiming stale PHP $VERSION lock directory"
+    rm -rf "$LOCK" 2>/dev/null || true
+    continue
+  fi
   waited=$((waited + 1))
   if [ "$waited" -ge 900 ]; then
     echo "timed out waiting for another PHP $VERSION install" >&2

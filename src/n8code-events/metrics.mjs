@@ -120,6 +120,63 @@ function memoryMetrics(meminfo) {
   }
 }
 
+function readInactiveFile(statText) {
+  let inactive = 0
+  for (const line of (statText ?? "").split("\n")) {
+    const [key, value] = line.trim().split(/\s+/)
+    if (
+      (key === "inactive_file" || key === "total_inactive_file") &&
+      value !== undefined
+    ) {
+      inactive = Math.max(inactive, Number(value) || 0)
+    }
+  }
+  return inactive
+}
+
+function readCgroupMemory() {
+  try {
+    const currentRaw = readText("/sys/fs/cgroup/memory.current")
+    if (currentRaw !== null) {
+      const currentBytes = Number(currentRaw.trim()) || 0
+      const maxRaw = (readText("/sys/fs/cgroup/memory.max") ?? "").trim()
+      const limitBytes = maxRaw && maxRaw !== "max" ? Number(maxRaw) || 0 : 0
+      const swapBytes = Number((readText("/sys/fs/cgroup/memory.swap.current") ?? "").trim()) || 0
+      const inactiveBytes = readInactiveFile(readText("/sys/fs/cgroup/memory.stat"))
+      return {
+        workspaceUsedKb: Math.max(0, Math.round((currentBytes - inactiveBytes) / 1024)),
+        workspaceCachedKb: Math.max(0, Math.round(inactiveBytes / 1024)),
+        ...(limitBytes > 0 ? { workspaceLimitKb: Math.round(limitBytes / 1024) } : {}),
+        workspaceSwapUsedKb: Math.max(0, Math.round(swapBytes / 1024)),
+      }
+    }
+    const usageRaw = readText("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+    if (usageRaw !== null) {
+      const usageBytes = Number(usageRaw.trim()) || 0
+      const limitBytes =
+        Number((readText("/sys/fs/cgroup/memory/memory.limit_in_bytes") ?? "").trim()) || 0
+      const memswBytes =
+        Number((readText("/sys/fs/cgroup/memory/memory.memsw.usage_in_bytes") ?? "").trim()) || 0
+      const inactiveBytes = readInactiveFile(
+        readText("/sys/fs/cgroup/memory/memory.stat"),
+      )
+      const unlimited = !(limitBytes > 0) || limitBytes >= 1e15
+      return {
+        workspaceUsedKb: Math.max(0, Math.round((usageBytes - inactiveBytes) / 1024)),
+        workspaceCachedKb: Math.max(0, Math.round(inactiveBytes / 1024)),
+        ...(!unlimited ? { workspaceLimitKb: Math.round(limitBytes / 1024) } : {}),
+        workspaceSwapUsedKb: Math.max(
+          0,
+          Math.round((memswBytes > usageBytes ? memswBytes - usageBytes : 0) / 1024),
+        ),
+      }
+    }
+  } catch {
+    // Older kernels or restricted containers may not expose cgroup memory.
+  }
+  return {}
+}
+
 function readDiskMetrics() {
   if (typeof fs.statfsSync !== "function") return undefined
   try {
@@ -328,7 +385,10 @@ function createWorkspaceMetricsSampler(options) {
     procsNow.delete(process.pid)
     const elapsedMs = Math.max(1, now - previousAt)
     const windowSec = elapsedMs / 1000
-    const memory = memoryMetrics(readMeminfo())
+    const memory = {
+      ...memoryMetrics(readMeminfo()),
+      ...readCgroupMemory(),
+    }
     const uptimeSec = os.uptime()
     if (sampleCount % DISK_EVERY_SAMPLES === 0) cachedDisk = readDiskMetrics()
     sampleCount += 1

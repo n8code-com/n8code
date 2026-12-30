@@ -93,6 +93,8 @@ Install options:
   --admin-cidr CIDR       Extra fail2ban allow-list CIDR.
   --features LIST         Shared features to enable: sites, display, android
                           (comma separated; default: none).
+  --browsers LIST         Browsers to install in the shared display container:
+                          firefox, chrome, edge, opera (comma separated).
   --swap-gb N             Shared host disk swap target in GiB (default: half
                           of RAM clamped 2..8; 0 disables managed swap/zram).
   --yes                   Skip the confirmation prompt.
@@ -103,6 +105,9 @@ Update options:
   --features LIST         Shared features: sites, display, android, or none.
                           Pass none to remove all shared containers. Omitting
                           the flag keeps the features recorded in host.env.
+  --browsers LIST         Browsers for the shared display container: firefox,
+                          chrome, edge, opera, or none. Omitting the flag keeps
+                          the selection recorded in host.env.
   --swap-gb N             Shared host disk swap target in GiB. 0 disables
                           n8code-managed swap. Omitting the flag keeps the
                           value recorded in host.env (or uses the RAM default
@@ -768,9 +773,14 @@ fetch_engine() {
 }
 
 run_update() {
+  # One host mutation at a time across update, rollback, reboot and uninstall.
+  mkdir -p /run/lock
+  exec 9>/run/lock/n8code-host.lock
+  flock -n 9 || die "Another n8code host operation is already running"
   # --scope and the legacy --host-only/--all flags are accepted for sudoers
   # compatibility; Docker hosts always run the same full in-place core update.
-  local rollback=0 _scope="" features_arg="" features_set=0 swap_gb_arg="" swap_gb_set=0
+  local rollback=0 _scope="" features_arg="" features_set=0
+  local browsers_arg="" browsers_set=0 swap_gb_arg="" swap_gb_set=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --rollback) rollback=1; shift ;;
@@ -778,18 +788,21 @@ run_update() {
       --scope=*) _scope="${1#*=}"; shift ;;
       --features) features_arg="${2:-}"; features_set=1; shift 2 ;;
       --features=*) features_arg="${1#*=}"; features_set=1; shift ;;
+      --browsers) browsers_arg="${2:-}"; browsers_set=1; shift 2 ;;
+      --browsers=*) browsers_arg="${1#*=}"; browsers_set=1; shift ;;
       --swap-gb) swap_gb_arg="${2:-}"; swap_gb_set=1; shift 2 ;;
       --swap-gb=*) swap_gb_arg="${1#*=}"; swap_gb_set=1; shift ;;
       --host-only) _scope="host"; shift ;;
       --all) _scope="all"; shift ;;
-      *) shift ;;
+      *) die "Unknown option: $1 (use --help)" ;;
     esac
   done
   local host_env
   host_env="$(find_host_env)"
-  local saved_features="" saved_swap=""
+  local saved_features="" saved_browsers="" saved_swap=""
   if [ -f "$host_env" ]; then
     saved_features="$(grep -E '^N8CODE_FEATURES=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
+    saved_browsers="$(grep -E '^N8CODE_BROWSERS=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
     saved_swap="$(grep -E '^N8CODE_SWAP_GB=' "$host_env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
     # shellcheck disable=SC1090
     . "$host_env"
@@ -801,6 +814,13 @@ run_update() {
     [ -n "$features" ] || features="none"
   else
     features="${N8CODE_FEATURES:-$saved_features}"
+  fi
+  local browsers="$browsers_arg"
+  # `--browsers none` explicitly clears desktop browsers; omitted preserves.
+  if [ "$browsers_set" = "1" ]; then
+    [ -n "$browsers" ] || browsers="none"
+  else
+    browsers="${N8CODE_BROWSERS:-$saved_browsers}"
   fi
   local swap_gb=""
   if [ "$swap_gb_set" = "1" ]; then
@@ -882,15 +902,31 @@ run_update() {
   if [ -n "$features" ]; then
     installer_args+=(--features "$features")
   fi
+  if [ -n "$browsers" ]; then
+    installer_args+=(--browsers "$browsers")
+  else
+    installer_args+=(--browsers "")
+  fi
   if [ -n "$swap_gb" ]; then
     installer_args+=(--swap-gb "$swap_gb")
+  fi
+  local previous_active_version=""
+  if [ -f /etc/n8code/host.env ]; then
+    previous_active_version="$(grep -E '^N8CODE_ENGINE_VERSION=' /etc/n8code/host.env 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
   fi
   bash "$installer_path" "${installer_args[@]}" || fail_update "Host installer failed"
 
   # Atomic activation: existing workspaces already mount /opt/n8code/core
   # read-only and resolve helper paths through current/...
   stage_event activate "Activating core release ${STAGED_RELEASE_ID}"
-  activate_staged_release
+  if ! activate_staged_release; then
+    # Do not leave host.env claiming the new release while `current` still
+    # points at the old one.
+    if [ -f /etc/n8code/host.env ] && [ -n "$previous_active_version" ]; then
+      sed -i "s/^N8CODE_ENGINE_VERSION=.*/N8CODE_ENGINE_VERSION=${previous_active_version}/" /etc/n8code/host.env 2>/dev/null || true
+    fi
+    fail_update "Could not activate the staged core release"
+  fi
   stage_event finalize "Verifying the updated host"
 
   if [ "$docker_runtime" = "1" ]; then
@@ -912,6 +948,9 @@ run_update() {
   log "n8code update complete (${version})"
 }
 run_uninstall() {
+  mkdir -p /run/lock
+  exec 9>/run/lock/n8code-host.lock
+  flock -n 9 || die "Another n8code host operation is already running"
   local purge_packages=0 detached=0
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -1142,17 +1181,21 @@ run_enable_updates() {
   local temp_rule
   temp_rule="$(mktemp /etc/sudoers.d/n8code-update.XXXXXX)"
   # sudo-rs only allows a trailing wildcard in command arguments. The
-  # features-wildcard rules also cover feature+swap invocations; the
-  # swap-only rules below cover invocations without features.
+  # features-wildcard rules also cover feature+browser+swap invocations; the
+  # browser and swap rules cover invocations without features.
   cat >"$temp_rule" <<EOF
 # Managed by n8code: passwordless host updates, teardown and reboot for the
 # key-only host user. All commands only run code the control plane publishes.
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope host
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope image
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --rollback
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope host --features *
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope image --features *
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all --features *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope host --browsers *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope image --browsers *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all --browsers *
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope host --swap-gb *
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope image --swap-gb *
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/n8code update --scope all --swap-gb *
@@ -1169,6 +1212,9 @@ EOF
 }
 
 run_reboot() {
+  mkdir -p /run/lock
+  exec 9>/run/lock/n8code-host.lock
+  flock -n 9 || die "Another n8code host operation is already running"
   [ "$(id -u)" -eq 0 ] || die "Run as root: sudo n8code reboot"
   [ "$#" -eq 0 ] || die "Unknown option: $1 (use --help)"
   log "Rebooting this server in 2 seconds"
@@ -1200,6 +1246,7 @@ esac
 
 ASSUME_YES=0
 FEATURES=""
+BROWSERS=""
 SWAP_GB=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -1213,6 +1260,8 @@ while [ $# -gt 0 ]; do
     --admin-cidr=*) ADMIN_CIDR="${1#*=}"; shift ;;
     --features) FEATURES="${2:-}"; shift 2 ;;
     --features=*) FEATURES="${1#*=}"; shift ;;
+    --browsers) BROWSERS="${2:-}"; shift 2 ;;
+    --browsers=*) BROWSERS="${1#*=}"; shift ;;
     --swap-gb) SWAP_GB="${2:-}"; shift 2 ;;
     --swap-gb=*) SWAP_GB="${1#*=}"; shift ;;
     --with-sites) FEATURES="${FEATURES:+$FEATURES,}sites"; shift ;;
@@ -1247,7 +1296,30 @@ normalize_features() {
   fi
   printf '%s' "$out" | tr ',' '\n' | LC_ALL=C sort -u | paste -sd, -
 }
+normalize_browsers() {
+  local raw="${1:-}" token out=""
+  local IFS=', '
+  for token in $raw; do
+    case "$token" in
+      firefox|chrome|edge|opera) ;;
+      none|"") continue ;;
+      *) die "Unknown browser '${token}' (expected firefox, chrome, edge or opera)" ;;
+    esac
+    case ",${out}," in
+      *",${token},"*) ;;
+      *) [ -n "$out" ] && out="${out},${token}" || out="$token" ;;
+    esac
+  done
+  if [ -z "$out" ]; then
+    return 0
+  fi
+  printf '%s' "$out" | tr ',' '\n' | LC_ALL=C sort -u | paste -sd, -
+}
 FEATURES="$(normalize_features "$FEATURES")"
+BROWSERS="$(normalize_browsers "$BROWSERS")"
+if [ -n "$BROWSERS" ] && ! echo ",${FEATURES}," | grep -q ',display,'; then
+  die "Browsers require the display feature; pass --features display (or display,...) with --browsers"
+fi
 if [ -n "$SWAP_GB" ] && ! [[ "$SWAP_GB" =~ ^[0-9]+$ ]]; then
   die "Invalid --swap-gb value '${SWAP_GB}' (use an integer number of GiB, 0 to disable)"
 fi
@@ -1351,6 +1423,7 @@ This will:
   - install the Docker workspace runtime (docker 27.x + CRIU) and n8code core,
   - create the key-only n8code SSH user and SSH protection,
   - enable shared features: ${FEATURES:-none},
+  - install shared desktop browsers: ${BROWSERS:-none},
   - configure shared host swap: ${SWAP_SUMMARY},
   - enroll this server (${HOST_NAME} / ${HOST_IP}) in the fleet.
 
@@ -1426,7 +1499,8 @@ chmod 0600 "$KEY_PATH"
 INSTALL_ARGS=(--ssh-pubkey-file "$KEY_PATH" --ssh-user n8code --yes
   --engine-dir "$ENGINE_DIR"
   --control-plane "$CONTROL_PLANE"
-  --features "$FEATURES")
+  --features "$FEATURES"
+  --browsers "$BROWSERS")
 if [ -n "$SWAP_GB" ]; then
   INSTALL_ARGS+=(--swap-gb "$SWAP_GB")
 fi
@@ -1470,7 +1544,8 @@ COMPLETE_PAYLOAD="$(jq -n \
   --arg dockerVersion "$DOCKER_VERSION" \
   --arg imageFingerprint "$IMAGE_FINGERPRINT" \
   --arg features "$FEATURES" \
-  '{token:$token,host:$host,dockerVersion:$dockerVersion,imageFingerprint:$imageFingerprint,features:$features}')"
+  --arg browsers "$BROWSERS" \
+  '{token:$token,host:$host,dockerVersion:$dockerVersion,imageFingerprint:$imageFingerprint,features:$features,browsers:$browsers}')"
 COMPLETE_HTTP="$(curl -sS --max-time 60 -o "$COMPLETE_JSON" -w '%{http_code}' \
   -X POST "${CONTROL_PLANE}/api/fleet/enroll/complete" \
   -H 'content-type: application/json' \
@@ -1504,6 +1579,7 @@ n8code host is ready.
   Server:   ${LABEL} (${HOST_NAME} / ${HOST_IP})
   Docker:   ${DOCKER_VERSION:-see docker --version}
   Features: ${FEATURES:-none}
+  Browsers: ${BROWSERS:-none}
   Core:     ${IMAGE_FINGERPRINT:-see ${CORE_ROOT}/current}
 
 Open the n8code app or dashboard and the server will appear under Servers.

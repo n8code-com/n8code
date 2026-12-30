@@ -507,7 +507,7 @@ chmod 0644 /etc/tmux.conf 2>/dev/null || true
 # KasmVNC's web login must match the desktop app. Older images baked an
 # unknown password because the bootstrap only created the file when missing.
 if command -v kasmvncpasswd >/dev/null 2>&1 && id -u dev >/dev/null 2>&1; then
-  printf 'n8codevnc\nn8codevnc\n' | runuser -u dev -- env HOME=/home/dev kasmvncpasswd -u dev -w || true
+  pw=$(openssl rand -hex 16); printf '%s\n%s\n' "$pw" "$pw" | runuser -u dev -- env HOME=/home/dev kasmvncpasswd -u dev -w || true
 fi
 # ---------------------------------------------------------------------------
 # xfdesktop keeper: the wallpaper/desktop-icons process can exit when KasmVNC

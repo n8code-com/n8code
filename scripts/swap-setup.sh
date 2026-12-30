@@ -200,8 +200,9 @@ create_and_validate_swapfile() {
     if safe_swapoff "$path"; then
       return 0
     fi
-    swapoff "$path" 2>/dev/null || true
-    rm -f "$path" 2>/dev/null || true
+    # safe_swapoff refused because memory is tight; leave the validated file
+    # active rather than forcing swapoff and risking an OOM kill.
+    log "leaving ${path} active because safe swapoff was refused"
     return 1
   fi
   rm -f "$path" 2>/dev/null || true
@@ -223,8 +224,7 @@ create_and_validate_swapfile() {
   if safe_swapoff "$path"; then
     return 0
   fi
-  swapoff "$path" 2>/dev/null || true
-  rm -f "$path" 2>/dev/null || true
+  log "leaving ${path} active because safe swapoff was refused"
   return 1
 }
 

@@ -72,6 +72,55 @@ function writeJsonAtomic(file, value) {
   writeFileAtomic(file, `${JSON.stringify(value)}\n`, 0o600)
 }
 
+function sleepSync(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  } catch {
+    // Atomics.wait is unavailable in some exotic environments; proceed.
+  }
+}
+
+function acquireSaveLock(rel) {
+  ensureDir(HISTORY_ROOT, 0o700)
+  const token = `${process.pid}-${crypto.randomBytes(6).toString("hex")}`
+  const deadline = Date.now() + 5_000
+  for (;;) {
+    try {
+      const fd = fs.openSync(SAVE_LOCK, "wx", 0o600)
+      try {
+        fs.writeFileSync(fd, JSON.stringify({ path: rel, at: Date.now(), token }))
+      } finally {
+        fs.closeSync(fd)
+      }
+      return token
+    } catch (error) {
+      if (!error || error.code !== "EEXIST") return null
+      const existing = readJson(SAVE_LOCK)
+      if (!existing || Date.now() - Number(existing.at || 0) > 30_000) {
+        try {
+          fs.unlinkSync(SAVE_LOCK)
+        } catch {
+          // Another process reclaimed it first.
+        }
+        continue
+      }
+      if (Date.now() > deadline) return null
+      sleepSync(25)
+    }
+  }
+}
+
+function releaseSaveLock(token) {
+  if (!token) return
+  const existing = readJson(SAVE_LOCK)
+  if (existing && existing.token && existing.token !== token) return
+  try {
+    fs.unlinkSync(SAVE_LOCK)
+  } catch {
+    // Already gone.
+  }
+}
+
 function readJson(file) {
   try {
     return JSON.parse(fs.readFileSync(file, "utf8"))

@@ -30,6 +30,7 @@ DISPLAY_IMAGE="${N8CODE_DISPLAY_IMAGE:-n8code/display:latest}"
 # apps/api/src/providers/platform-docker-commands.ts.
 DISPLAY_CONFIG_VERSION="${N8CODE_DISPLAY_CONFIG_VERSION:-2}"
 FEATURES="${N8CODE_FEATURES:-}"
+BROWSERS="${N8CODE_BROWSERS:-}"
 
 feature_enabled() {
   case ",${FEATURES}," in
@@ -71,21 +72,25 @@ configured_apt_mirror() {
 }
 
 ensure_image() {
-  local image="$1" subdir="$2"
+  local image="$1" subdir="$2" fp_extra="${3:-}"
+  shift 3
   local dir="$ENGINE_DIR/$subdir" fp current mirror
-  local build_args=()
+  local build_args=("$@")
   if [ ! -f "$dir/Dockerfile" ]; then
     log "warning: missing ${dir}/Dockerfile; cannot prepare ${image}"
     return 1
   fi
   fp="$(fingerprint_dir "$dir")"
+  if [ -n "$fp_extra" ]; then
+    fp="${fp}-$(printf '%s' "$fp_extra" | sha256sum | cut -c1-8)"
+  fi
   current="$(docker image inspect -f '{{ index .Config.Labels "n8code.sources" }}' "$image" 2>/dev/null || true)"
   if [ "$current" = "$fp" ]; then
     return 0
   fi
   mirror="$(configured_apt_mirror)"
   if [ -n "$mirror" ]; then
-    build_args=(--build-arg "APT_MIRROR=$mirror")
+    build_args+=(--build-arg "APT_MIRROR=$mirror")
   fi
   log "building ${image} from ${subdir}"
   if declare -F n8code_quiet >/dev/null 2>&1; then
@@ -122,7 +127,7 @@ remove_container() {
 }
 
 ensure_relay() {
-  ensure_image "n8code/relay:latest" "workspace/relay" || return 1
+  ensure_image "n8code/relay:latest" "workspace/relay" "" || return 1
   local host_user="n8code" host_home relay_dir
   if [ -f /etc/n8code/host.env ]; then
     host_user="$(grep -E '^N8CODE_SSH_USER=' /etc/n8code/host.env 2>/dev/null \
@@ -162,7 +167,12 @@ ensure_relay() {
 }
 
 ensure_display() {
-  ensure_image "$DISPLAY_IMAGE" "workspace/display" || return 1
+  local -a browser_args=()
+  if [ -n "$BROWSERS" ]; then
+    browser_args=(--build-arg "N8CODE_BROWSERS=$BROWSERS")
+  fi
+  ensure_image "$DISPLAY_IMAGE" "workspace/display" "browsers=$BROWSERS" \
+    "${browser_args[@]}" || return 1
   if container_current n8code-display "$DISPLAY_IMAGE" "$DISPLAY_CONFIG_VERSION"; then
     if ! grep -qx true < <(docker inspect -f '{{.State.Running}}' n8code-display 2>/dev/null); then
       docker start n8code-display >/dev/null

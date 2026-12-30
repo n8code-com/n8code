@@ -12,6 +12,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LC_ALL=C.UTF-8
 
 ARG APT_MIRROR=""
+ARG N8CODE_BROWSERS=""
+COPY install-browsers.sh /tmp/install-browsers.sh
 # ubuntu:24.04 has no ca-certificates yet: install the CA bundle from the
 # default Ubuntu sources before switching apt to an HTTPS mirror. The default
 # sources stay in a saved copy: a mirror can be stale or partially synced
@@ -39,8 +41,11 @@ RUN set -eu; \
     }; \
     apt_with_fallback apt-get update; \
     apt_with_fallback apt-get install -y --no-install-recommends \
-      ca-certificates curl dbus-x11 openssl procps x11-utils x11-xserver-utils xauth \
-      xfce4 xfce4-terminal; \
+      ca-certificates curl dbus-x11 gnupg openssl procps x11-utils x11-xserver-utils xauth \
+      xfce4 xfce4-terminal xdg-utils desktop-file-utils; \
+    N8CODE_BROWSERS="$N8CODE_BROWSERS"; export N8CODE_BROWSERS; \
+    . /tmp/install-browsers.sh; \
+    rm -f /tmp/install-browsers.sh; \
     curl -fsSL -o /tmp/kasmvnc.deb \
       "https://github.com/kasmtech/KasmVNC/releases/download/v1.5.2/kasmvncserver_ubuntu_noble_1.5.2_amd64.deb" \
  && apt-get install -y /tmp/kasmvnc.deb \

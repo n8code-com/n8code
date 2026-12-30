@@ -13,6 +13,7 @@ esac
 
 ASSUME_YES=0
 FEATURES=""
+BROWSERS=""
 SWAP_GB=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -26,6 +27,8 @@ while [ $# -gt 0 ]; do
     --admin-cidr=*) ADMIN_CIDR="${1#*=}"; shift ;;
     --features) FEATURES="${2:-}"; shift 2 ;;
     --features=*) FEATURES="${1#*=}"; shift ;;
+    --browsers) BROWSERS="${2:-}"; shift 2 ;;
+    --browsers=*) BROWSERS="${1#*=}"; shift ;;
     --swap-gb) SWAP_GB="${2:-}"; shift 2 ;;
     --swap-gb=*) SWAP_GB="${1#*=}"; shift ;;
     --with-sites) FEATURES="${FEATURES:+$FEATURES,}sites"; shift ;;
@@ -60,7 +63,30 @@ normalize_features() {
   fi
   printf '%s' "$out" | tr ',' '\n' | LC_ALL=C sort -u | paste -sd, -
 }
+normalize_browsers() {
+  local raw="${1:-}" token out=""
+  local IFS=', '
+  for token in $raw; do
+    case "$token" in
+      firefox|chrome|edge|opera) ;;
+      none|"") continue ;;
+      *) die "Unknown browser '${token}' (expected firefox, chrome, edge or opera)" ;;
+    esac
+    case ",${out}," in
+      *",${token},"*) ;;
+      *) [ -n "$out" ] && out="${out},${token}" || out="$token" ;;
+    esac
+  done
+  if [ -z "$out" ]; then
+    return 0
+  fi
+  printf '%s' "$out" | tr ',' '\n' | LC_ALL=C sort -u | paste -sd, -
+}
 FEATURES="$(normalize_features "$FEATURES")"
+BROWSERS="$(normalize_browsers "$BROWSERS")"
+if [ -n "$BROWSERS" ] && ! echo ",${FEATURES}," | grep -q ',display,'; then
+  die "Browsers require the display feature; pass --features display (or display,...) with --browsers"
+fi
 if [ -n "$SWAP_GB" ] && ! [[ "$SWAP_GB" =~ ^[0-9]+$ ]]; then
   die "Invalid --swap-gb value '${SWAP_GB}' (use an integer number of GiB, 0 to disable)"
 fi
@@ -164,6 +190,7 @@ This will:
   - install the Docker workspace runtime (docker 27.x + CRIU) and n8code core,
   - create the key-only n8code SSH user and SSH protection,
   - enable shared features: ${FEATURES:-none},
+  - install shared desktop browsers: ${BROWSERS:-none},
   - configure shared host swap: ${SWAP_SUMMARY},
   - enroll this server (${HOST_NAME} / ${HOST_IP}) in the fleet.
 
@@ -239,7 +266,8 @@ chmod 0600 "$KEY_PATH"
 INSTALL_ARGS=(--ssh-pubkey-file "$KEY_PATH" --ssh-user n8code --yes
   --engine-dir "$ENGINE_DIR"
   --control-plane "$CONTROL_PLANE"
-  --features "$FEATURES")
+  --features "$FEATURES"
+  --browsers "$BROWSERS")
 if [ -n "$SWAP_GB" ]; then
   INSTALL_ARGS+=(--swap-gb "$SWAP_GB")
 fi
@@ -283,7 +311,8 @@ COMPLETE_PAYLOAD="$(jq -n \
   --arg dockerVersion "$DOCKER_VERSION" \
   --arg imageFingerprint "$IMAGE_FINGERPRINT" \
   --arg features "$FEATURES" \
-  '{token:$token,host:$host,dockerVersion:$dockerVersion,imageFingerprint:$imageFingerprint,features:$features}')"
+  --arg browsers "$BROWSERS" \
+  '{token:$token,host:$host,dockerVersion:$dockerVersion,imageFingerprint:$imageFingerprint,features:$features,browsers:$browsers}')"
 COMPLETE_HTTP="$(curl -sS --max-time 60 -o "$COMPLETE_JSON" -w '%{http_code}' \
   -X POST "${CONTROL_PLANE}/api/fleet/enroll/complete" \
   -H 'content-type: application/json' \
@@ -317,6 +346,7 @@ n8code host is ready.
   Server:   ${LABEL} (${HOST_NAME} / ${HOST_IP})
   Docker:   ${DOCKER_VERSION:-see docker --version}
   Features: ${FEATURES:-none}
+  Browsers: ${BROWSERS:-none}
   Core:     ${IMAGE_FINGERPRINT:-see ${CORE_ROOT}/current}
 
 Open the n8code app or dashboard and the server will appear under Servers.

@@ -40,6 +40,9 @@ EDGE_MODE="${N8CODE_EDGE_MODE:-auto}"
 FEATURES="${N8CODE_FEATURES:-}"
 FEATURES_SET=0
 [ -n "${N8CODE_FEATURES+x}" ] && [ -n "${N8CODE_FEATURES}" ] && FEATURES_SET=1
+BROWSERS="${N8CODE_BROWSERS:-}"
+BROWSERS_SET=0
+[ -n "${N8CODE_BROWSERS+x}" ] && [ -n "${N8CODE_BROWSERS}" ] && BROWSERS_SET=1
 SWAP_GB="${N8CODE_SWAP_GB:-}"
 SWAP_GB_SET=0
 [ -n "${N8CODE_SWAP_GB+x}" ] && [ -n "${N8CODE_SWAP_GB}" ] && SWAP_GB_SET=1
@@ -107,6 +110,27 @@ has_feature() {
   esac
 }
 
+# Canonical browser list installed in the shared display container.
+normalize_browsers() {
+  local raw="$1" token out=""
+  local IFS=', '
+  for token in $raw; do
+    case "$token" in
+      firefox|chrome|edge|opera) ;;
+      none|"") continue ;;
+      *) die "Unknown browser '${token}' (expected firefox, chrome, edge or opera)" ;;
+    esac
+    case ",${out}," in
+      *",${token},"*) ;;
+      *) [ -n "$out" ] && out="${out},${token}" || out="$token" ;;
+    esac
+  done
+  if [ -z "$out" ]; then
+    return 0
+  fi
+  printf '%s' "$out" | tr ',' '\n' | LC_ALL=C sort -u | paste -sd, -
+}
+
 usage() {
   cat <<'EOF'
 Usage: install-host.sh [options]
@@ -115,6 +139,9 @@ Options:
   --engine-dir PATH       Public engine checkout (default: script directory)
   --features LIST         Comma list of shared features to enable:
                           sites, display, android (default: none / preserved)
+  --browsers LIST         Comma list of browsers to install in the shared
+                          display container: firefox, chrome, edge, opera
+                          (default: none / preserved; requires display)
   --swap-gb N             Shared host disk swap target in GiB (0 disables
                           n8code-managed swap; omitted keeps host.env or
                           defaults to half of RAM clamped to 2..8 GiB)
@@ -138,6 +165,8 @@ while [ $# -gt 0 ]; do
     --engine-dir) ENGINE_DIR="$2"; shift 2 ;;
     --features) FEATURES="$2"; FEATURES_SET=1; shift 2 ;;
     --features=*) FEATURES="${1#*=}"; FEATURES_SET=1; shift ;;
+    --browsers) BROWSERS="$2"; BROWSERS_SET=1; shift 2 ;;
+    --browsers=*) BROWSERS="${1#*=}"; BROWSERS_SET=1; shift ;;
     --with-sites) FEATURES="${FEATURES:+$FEATURES,}sites"; FEATURES_SET=1; shift ;;
     --with-display) FEATURES="${FEATURES:+$FEATURES,}display"; FEATURES_SET=1; shift ;;
     --with-android) FEATURES="${FEATURES:+$FEATURES,}android"; FEATURES_SET=1; shift ;;
@@ -199,6 +228,19 @@ if [ "$UPDATE" = "1" ] && [ "$FEATURES_SET" = "0" ]; then
   fi
 fi
 FEATURES="$(normalize_features "$FEATURES")"
+
+# Preserve the saved browser selection when an update omits --browsers.
+if [ "$UPDATE" = "1" ] && [ "$BROWSERS_SET" = "0" ]; then
+  if [ -f "$HOST_ENV_FILE" ] && grep -q '^N8CODE_BROWSERS=' "$HOST_ENV_FILE" 2>/dev/null; then
+    BROWSERS="$(grep -E '^N8CODE_BROWSERS=' "$HOST_ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
+  fi
+fi
+BROWSERS="$(normalize_browsers "$BROWSERS")"
+# Browsers live in the shared display container; clearing display also clears
+# the browser selection so a core-only update stays core-only.
+if [ -n "$BROWSERS" ] && ! has_feature display; then
+  BROWSERS=""
+fi
 
 # Preserve the saved swap target when an update omits --swap-gb.
 if [ "$UPDATE" = "1" ] && [ "$SWAP_GB_SET" = "0" ] && [ -f "$HOST_ENV_FILE" ]; then

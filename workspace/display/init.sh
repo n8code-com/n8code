@@ -28,7 +28,8 @@ chmod 0755 /etc/ssl/private 2>/dev/null || true
 
 # KasmVNC needs a write-access user even with SecurityTypes None. The file is
 # per-user, so it must be written as dev (running it as root writes root's).
-runuser -u dev -- bash -c "printf 'n8codevnc\nn8codevnc\n' | kasmvncpasswd -u dev -w" \
+pw="$(openssl rand -hex 16)"
+runuser -u dev -- bash -c "printf '%s\n%s\n' '$pw' '$pw' | kasmvncpasswd -u dev -w" \
   >/dev/null 2>&1 || true
 
 cat > /home/dev/.vnc/xstartup <<'EOF'

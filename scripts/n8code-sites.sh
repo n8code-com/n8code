@@ -22,6 +22,22 @@ ENGINE_DIR="${N8CODE_ENGINE_DIR:-/opt/n8code/core/current}"
 SITE_IMAGE="${N8CODE_SITE_IMAGE:-n8code/site:latest}"
 EDGE_CONTAINER="${N8CODE_EDGE_CONTAINER:-n8code-edge}"
 EDGE_MODE="${N8CODE_EDGE_MODE:-auto}"
+# Preserve the mode saved by the previous successful run. `auto` is only the
+# first-install heuristic; re-running ensure must not flip a direct-mode edge
+# to shared just because that edge itself owns ports 80/443.
+if [ "$EDGE_MODE" = "auto" ] && [ -f /etc/n8code/sites.env ]; then
+  saved_mode="$(sed -n 's/^N8CODE_EDGE_MODE=//p' /etc/n8code/sites.env | head -1 | tr -d "'\"")"
+  case "$saved_mode" in
+    direct|shared|off) EDGE_MODE="$saved_mode" ;;
+  esac
+fi
+if [ "$EDGE_MODE" = "auto" ]; then
+  existing_label="$(docker inspect -f '{{ index .Config.Labels "n8code.config-version" }}' "${N8CODE_EDGE_CONTAINER:-n8code-edge}" 2>/dev/null || true)"
+  case "$existing_label" in
+    *-direct) EDGE_MODE="direct" ;;
+    *-shared) EDGE_MODE="shared" ;;
+  esac
+fi
 SITE_EDGE_PORT="${N8CODE_SITE_EDGE_PORT:-8090}"
 SITE_EDGE_BIND="${N8CODE_SITE_EDGE_BIND:-0.0.0.0}"
 SITE_NETWORK="${N8CODE_SITE_NETWORK:-n8code-sites}"
