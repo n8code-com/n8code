@@ -81,7 +81,13 @@ function sleepSync(ms) {
 }
 
 function acquireSaveLock(rel) {
-  ensureDir(HISTORY_ROOT, 0o700)
+  try {
+    ensureDir(HISTORY_ROOT, 0o700)
+  } catch {
+    // History storage is unavailable; save without a lock and let the
+    // snapshot step report a warning.
+    return null
+  }
   const token = `${process.pid}-${crypto.randomBytes(6).toString("hex")}`
   const deadline = Date.now() + 5_000
   for (;;) {

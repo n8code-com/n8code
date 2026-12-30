@@ -1,7 +1,13 @@
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   const command = args._[0] || "help"
-  ensureRoot()
+  // A broken history store must not prevent file saves: `save` records
+  // snapshots best-effort and still writes the workspace file below.
+  try {
+    ensureRoot()
+  } catch {
+    // Commands that need history will report their own error/warning.
+  }
 
   switch (command) {
     case "version":

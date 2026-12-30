@@ -20,7 +20,7 @@
 set -u
 export DEBIAN_FRONTEND=noninteractive
 
-VERSION="${N8CODE_PROFILE_VERSION:-2026.12.30-sshd-max-sessions}"
+VERSION="${N8CODE_PROFILE_VERSION:-2026.12.30-dot-n8code-owner}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
 
@@ -162,6 +162,12 @@ fi
 # EACCES mkdir /home/dev/.config/opencode).
 install -d -m 0755 -o dev -g dev /home/dev/.local /home/dev/.local/share /home/dev/.local/state /home/dev/.config /home/dev/.config/php /home/dev/.config/php/conf.d
 chown dev:dev /home/dev/.local /home/dev/.local/share /home/dev/.local/state /home/dev/.config /home/dev/.config/php /home/dev/.config/php/conf.d 2>/dev/null || true
+# Root team provisioning used to create /home/dev/.n8code root-owned 0711,
+# which made dev file saves fail with EACCES mkdir /home/dev/.n8code/history.
+# Repair ownership (keep 0711 for agent/member traversal to their persistent homes).
+install -d -m 0711 -o dev -g dev /home/dev/.n8code
+chown dev:dev /home/dev/.n8code 2>/dev/null || true
+chmod 0711 /home/dev/.n8code 2>/dev/null || true
 
 # Persistent PHP overrides: package php.ini defaults stay in the
 # (replaceable) rootfs and are reinstalled with the bundle; user settings
@@ -844,6 +850,10 @@ backup_snap_firefox_data() {
   local backup_dir=/home/dev/.n8code/backups
   local backup
   backup="$backup_dir/firefox-snap-$(date +%Y%m%d-%H%M%S).tar.gz"
+  # Name the .n8code parent explicitly: install -d only owns named leaf dirs.
+  install -d -m 0711 -o dev -g dev /home/dev/.n8code 2>/dev/null || return 0
+  chown dev:dev /home/dev/.n8code 2>/dev/null || true
+  chmod 0711 /home/dev/.n8code 2>/dev/null || true
   install -d -m 0700 -o dev -g dev "$backup_dir" 2>/dev/null || return 0
   tar -C /home/dev/snap -czf "$backup" firefox 2>/dev/null || true
   chown dev:dev "$backup" 2>/dev/null || true

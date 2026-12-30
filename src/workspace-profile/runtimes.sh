@@ -59,6 +59,12 @@ fi
 # EACCES mkdir /home/dev/.config/opencode).
 install -d -m 0755 -o dev -g dev /home/dev/.local /home/dev/.local/share /home/dev/.local/state /home/dev/.config /home/dev/.config/php /home/dev/.config/php/conf.d
 chown dev:dev /home/dev/.local /home/dev/.local/share /home/dev/.local/state /home/dev/.config /home/dev/.config/php /home/dev/.config/php/conf.d 2>/dev/null || true
+# Root team provisioning used to create /home/dev/.n8code root-owned 0711,
+# which made dev file saves fail with EACCES mkdir /home/dev/.n8code/history.
+# Repair ownership (keep 0711 for agent/member traversal to their persistent homes).
+install -d -m 0711 -o dev -g dev /home/dev/.n8code
+chown dev:dev /home/dev/.n8code 2>/dev/null || true
+chmod 0711 /home/dev/.n8code 2>/dev/null || true
 
 # Persistent PHP overrides: package php.ini defaults stay in the
 # (replaceable) rootfs and are reinstalled with the bundle; user settings

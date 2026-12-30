@@ -20,7 +20,12 @@ function commandServe() {
 async function commandEnsure() {
   const existing = await fetchHealth(500)
   if (existing) return { ...existing, ensured: false }
-  fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 })
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 })
+  } catch {
+    // An unwritable state dir only disables the log file; the broker can still
+    // run in memory and serve the workbench.
+  }
   let stdio = "ignore"
   try {
     try {

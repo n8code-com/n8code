@@ -20,7 +20,6 @@ async function readStdin() {
 
 function commandVersion() {
   const config = readConfig()
-  ensureRoot()
   return {
     ok: true,
     supported: true,

@@ -144,7 +144,13 @@ function sleepSync(ms) {
 }
 
 function acquireSaveLock(rel) {
-  ensureDir(HISTORY_ROOT, 0o700)
+  try {
+    ensureDir(HISTORY_ROOT, 0o700)
+  } catch {
+    // History storage is unavailable; save without a lock and let the
+    // snapshot step report a warning.
+    return null
+  }
   const token = `${process.pid}-${crypto.randomBytes(6).toString("hex")}`
   const deadline = Date.now() + 5_000
   for (;;) {
@@ -748,7 +754,6 @@ async function readStdin() {
 
 function commandVersion() {
   const config = readConfig()
-  ensureRoot()
   return {
     ok: true,
     supported: true,
@@ -1499,7 +1504,13 @@ function commandWatch() {
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   const command = args._[0] || "help"
-  ensureRoot()
+  // A broken history store must not prevent file saves: `save` records
+  // snapshots best-effort and still writes the workspace file below.
+  try {
+    ensureRoot()
+  } catch {
+    // Commands that need history will report their own error/warning.
+  }
 
   switch (command) {
     case "version":
