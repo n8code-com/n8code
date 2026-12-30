@@ -20,7 +20,7 @@
 set -u
 export DEBIAN_FRONTEND=noninteractive
 
-VERSION="${N8CODE_PROFILE_VERSION:-2026.12.27-server-core-toolchains}"
+VERSION="${N8CODE_PROFILE_VERSION:-2026.12.30-sshd-max-sessions}"
 
 log() { printf '[n8code-profile] %s\n' "$*"; }
 

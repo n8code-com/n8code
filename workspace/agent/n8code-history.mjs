@@ -157,7 +157,7 @@ function acquireSaveLock(rel) {
       }
       return token
     } catch (error) {
-      if (!error || error.code !== "EEXIST") return null
+      if (error?.code !== "EEXIST") return null
       const existing = readJson(SAVE_LOCK)
       if (!existing || Date.now() - Number(existing.at || 0) > 30_000) {
         try {
@@ -176,7 +176,7 @@ function acquireSaveLock(rel) {
 function releaseSaveLock(token) {
   if (!token) return
   const existing = readJson(SAVE_LOCK)
-  if (existing && existing.token && existing.token !== token) return
+  if (existing?.token && existing.token !== token) return
   try {
     fs.unlinkSync(SAVE_LOCK)
   } catch {

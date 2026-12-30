@@ -101,7 +101,15 @@ RUN printf '%s\n' \
       'X11Forwarding no' \
       'PrintMotd no' \
       'AcceptEnv LANG LC_*' \
-      > /etc/ssh/sshd_config.d/n8code.conf
+      > /etc/ssh/sshd_config.d/n8code.conf \
+ && printf '%s\n' \
+      '# N8code: multi-panel terminals + SFTP + Git over one connection.' \
+      'MaxSessions 100' \
+      '# Keep the transport alive while a terminal is idle.' \
+      'ClientAliveInterval 30' \
+      'ClientAliveCountMax 8' \
+      'TCPKeepAlive yes' \
+      > /etc/ssh/sshd_config.d/99-n8code-sessions.conf
 
 COPY init.sh /usr/local/bin/n8code-dev-init
 RUN chmod 0755 /usr/local/bin/n8code-dev-init

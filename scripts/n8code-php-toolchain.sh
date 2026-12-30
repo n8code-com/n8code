@@ -62,7 +62,7 @@ while [ "$STAGE_LOCKED" != "1" ]; do
     break
   fi
   # Reclaim a lock left behind by a crashed build container/update.
-  if [ -d "$LOCK" ] && find "$LOCK" -maxdepth 0 -mmin +45 2>/dev/null | grep -q .; then
+  if [ -d "$LOCK" ] && [ -n "$(find "$LOCK" -maxdepth 0 -mmin +45 2>/dev/null)" ]; then
     log "reclaiming stale PHP $VERSION lock directory"
     rm -rf "$LOCK" 2>/dev/null || true
     continue

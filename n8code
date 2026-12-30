@@ -1317,7 +1317,7 @@ normalize_browsers() {
 }
 FEATURES="$(normalize_features "$FEATURES")"
 BROWSERS="$(normalize_browsers "$BROWSERS")"
-if [ -n "$BROWSERS" ] && ! echo ",${FEATURES}," | grep -q ',display,'; then
+if [ -n "$BROWSERS" ] && [[ ",${FEATURES}," != *,display,* ]]; then
   die "Browsers require the display feature; pass --features display (or display,...) with --browsers"
 fi
 if [ -n "$SWAP_GB" ] && ! [[ "$SWAP_GB" =~ ^[0-9]+$ ]]; then
