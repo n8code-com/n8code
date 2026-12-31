@@ -113,9 +113,9 @@ RUN printf '%s\n' \
  && printf '%s\n' \
       '# N8code: multi-panel terminals + SFTP + Git over one connection.' \
       'MaxSessions 100' \
-      '# Keep the transport alive while a terminal is idle.' \
+      '# Keep the transport alive while a terminal is idle; only a dead peer is reaped.' \
       'ClientAliveInterval 30' \
-      'ClientAliveCountMax 8' \
+      'ClientAliveCountMax 20' \
       'TCPKeepAlive yes' \
       > /etc/ssh/sshd_config.d/99-n8code-sessions.conf
 

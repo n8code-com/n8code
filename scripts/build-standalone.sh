@@ -138,6 +138,12 @@ build workspace/agent/n8code-events.mjs \
   src/n8code-events/server.mjs \
   src/n8code-events/main.mjs
 
+build workspace/agent/n8code-terminal-history.mjs \
+  src/n8code-terminal-history/main.mjs
+
+build workspace/agent/n8code-terminal-attach.mjs \
+  src/n8code-terminal-attach/main.mjs
+
 if [ "$CHECK" = "1" ]; then
   echo "engine artifacts are up to date"
 else

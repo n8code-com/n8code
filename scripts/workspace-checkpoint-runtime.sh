@@ -93,10 +93,13 @@ command -v criu >/dev/null 2>&1 || fail "criu is still not available after insta
 
 # runc invokes CRIU through /etc/criu/runc.conf. Unprivileged mode skips the
 # time-namespace restore step, which fails inside the privileged workspace
-# even though the container itself is privileged.
+# even though the container itself is privileged. Project containers need
+# established TCP sockets and file locks dumped too.
 install -d -m 0755 /etc/criu /etc/docker /etc/n8code
 touch /etc/criu/runc.conf
-grep -qx unprivileged /etc/criu/runc.conf || echo unprivileged >>/etc/criu/runc.conf
+for option in unprivileged tcp-established file-locks; do
+  grep -qx "$option" /etc/criu/runc.conf || echo "$option" >>/etc/criu/runc.conf
+done
 
 # CRIU restores the UTS hostname through /proc/sys/kernel/hostname. Make
 # /proc/sys writable for restore in the container.

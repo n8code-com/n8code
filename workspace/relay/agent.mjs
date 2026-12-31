@@ -163,7 +163,7 @@ function sshBaseArgs(keyPath, sshPort) {
     "-o",
     "ServerAliveInterval=15",
     "-o",
-    "ServerAliveCountMax=4",
+    "ServerAliveCountMax=40",
   ]
 }
 

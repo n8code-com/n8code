@@ -134,6 +134,10 @@ if [ -e /proc/sys/kernel/io_uring_disabled ]; then
     || sysctl -q kernel.io_uring_disabled=2 >/dev/null 2>&1 || true
 fi
 
+docker_experimental_active() {
+  [ "$(docker info --format '{{.ExperimentalBuild}}' 2>/dev/null || true)" = "true" ]
+}
+
 # `n8code update` re-runs install-host.sh, which calls this script. Never
 # restart dockerd (that stops user workspace containers because they use
 # --restart=no) when the host is already on the supported Docker 27.x + CRIU
@@ -147,6 +151,7 @@ docker_runtime_ready() {
   systemctl is-active --quiet docker || return 1
   [ -f /etc/docker/daemon.json ] || return 1
   grep -Eq '"experimental"[[:space:]]*:[[:space:]]*true' /etc/docker/daemon.json || return 1
+  docker_experimental_active || return 1
   grep -qx 'unprivileged' /etc/criu/runc.conf 2>/dev/null || return 1
   grep -qx 'tcp-established' /etc/criu/runc.conf 2>/dev/null || return 1
   grep -qx 'file-locks' /etc/criu/runc.conf 2>/dev/null || return 1
@@ -173,6 +178,8 @@ fi
 # warn instead of touching dockerd.
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && systemctl is-active --quiet docker; then
   daemon_changed=0
+  runtime_experimental=0
+  if docker_experimental_active; then runtime_experimental=1; fi
   if ! grep -Eq '"experimental"[[:space:]]*:[[:space:]]*true' /etc/docker/daemon.json 2>/dev/null; then
     if merge_daemon_json_experimental; then daemon_changed=1; fi
   fi
@@ -194,9 +201,13 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && systemctl
       exit 0
     fi
   else
-    if [ "$daemon_changed" = "1" ]; then
+    if [ "$daemon_changed" = "1" ] || [ "$runtime_experimental" != "1" ]; then
       if docker_has_containers; then
-        echo "docker-host-setup: daemon.json updated (experimental=true) but dockerd was not restarted because containers exist; restart dockerd during a maintenance window" >&2
+        if [ "$daemon_changed" = "1" ]; then
+          echo "docker-host-setup: daemon.json updated (experimental=true) but dockerd was not restarted because containers exist; restart dockerd during a maintenance window" >&2
+        else
+          echo "docker-host-setup: the running dockerd does not have experimental checkpoint support enabled; restart dockerd during a maintenance window" >&2
+        fi
       else
         systemctl restart docker
         for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 2; done
@@ -292,6 +303,14 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 docker info >/dev/null
+if ! docker_experimental_active; then
+  if docker_has_containers; then
+    echo "docker-host-setup: Docker checkpoint support is configured but the running dockerd has not loaded it; restart dockerd during a maintenance window" >&2
+  else
+    echo "docker-host-setup: Docker checkpoint support is not active after starting dockerd" >&2
+    exit 1
+  fi
+fi
 
 # The control-plane SSH user manages dockerd; nobody else gets the socket.
 if id -u "$HOST_USER" >/dev/null 2>&1; then

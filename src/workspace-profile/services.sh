@@ -50,9 +50,10 @@ cat > /etc/ssh/sshd_config.d/99-n8code-sessions.conf <<'N8CODE_SSHD'
 MaxSessions 100
 # Keep the transport alive while a terminal is idle. The API and desktop SSH
 # clients also send keepalives; this server-side pair covers the other
-# direction and lets sshd reap a genuinely dead client after about 4 minutes.
+# direction and lets sshd reap only a genuinely dead client after about ten
+# minutes.
 ClientAliveInterval 30
-ClientAliveCountMax 8
+ClientAliveCountMax 20
 TCPKeepAlive yes
 N8CODE_SSHD
 chmod 0644 /etc/ssh/sshd_config.d/99-n8code-sessions.conf
