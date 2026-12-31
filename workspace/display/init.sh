@@ -32,9 +32,15 @@ pw="$(openssl rand -hex 16)"
 runuser -u dev -- bash -c "printf '%s\n%s\n' '$pw' '$pw' | kasmvncpasswd -u dev -w" \
   >/dev/null 2>&1 || true
 
+# Respawn XFCE after a logout. KasmVNC runs with -fg, so the session script
+# exiting would stop the whole server; looping keeps the X server (and the
+# workspace GUI clients attached to :1) alive while a fresh XFCE session starts.
 cat > /home/dev/.vnc/xstartup <<'EOF'
 #!/bin/bash
-exec startxfce4
+while xdpyinfo -display "${DISPLAY:-:1}" >/dev/null 2>&1; do
+  startxfce4
+  sleep 1
+done
 EOF
 chmod 0755 /home/dev/.vnc/xstartup
 
@@ -59,6 +65,9 @@ chown -R dev:dev /home/dev/.vnc
 # -fg keeps KasmVNC in the foreground so the container (and its restart
 # policy) supervises it. The interface is the container network, not loopback:
 # the host publishes only the KasmVNC port on 127.0.0.1.
+# -listen tcp lets the workspace container's GUI apps connect to this X
+# display over the workspace Docker network with the wildcard Xauthority cookie
+# written below (each workspace has its own desktop container).
 runuser -u dev -- env HOME=/home/dev \
   kasmvncserver :1 -fg \
   -geometry "${N8CODE_DESKTOP_GEOMETRY:-1920x1080}" \
@@ -66,7 +75,8 @@ runuser -u dev -- env HOME=/home/dev \
   -SecurityTypes None \
   -select-de XFCE \
   -xstartup /home/dev/.vnc/xstartup \
-  -interface 0.0.0.0 &
+  -interface 0.0.0.0 \
+  -listen tcp &
 KASM_PID=$!
 
 # Workspaces connect to this X server through the shared socket volume; they

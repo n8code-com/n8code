@@ -5,7 +5,7 @@
 # Core shared container (always ensured):
 #   n8code-relay  host-local relay agent dialing the regional edges (stateless)
 # Optional features:
-#   display  n8code-display (always-on XFCE + KasmVNC desktop)
+#   display  n8code/display:latest image for per-workspace XFCE + KasmVNC desktops
 #   android  n8code-android-device + n8code-android (Redroid + viewer)
 #   sites    n8code/site image + n8code-edge (Docker edge router)
 #
@@ -28,7 +28,7 @@ MIRROR_HELPER="${ENGINE_DIR}/scripts/n8code-mirrors.sh"
 DISPLAY_IMAGE="${N8CODE_DISPLAY_IMAGE:-n8code/display:latest}"
 # Keep in sync with DISPLAY_CONFIG_VERSION in
 # apps/api/src/providers/platform-docker-commands.ts.
-DISPLAY_CONFIG_VERSION="${N8CODE_DISPLAY_CONFIG_VERSION:-2}"
+DISPLAY_CONFIG_VERSION="${N8CODE_DISPLAY_CONFIG_VERSION:-4}"
 FEATURES="${N8CODE_FEATURES:-}"
 BROWSERS="${N8CODE_BROWSERS:-}"
 
@@ -121,7 +121,7 @@ container_current() {
 remove_container() {
   local name="$1"
   if docker inspect "$name" >/dev/null 2>&1; then
-    log "removing disabled shared container ${name}"
+    log "removing shared container ${name}"
     docker rm -f "$name" >/dev/null 2>&1 || true
   fi
 }
@@ -173,27 +173,12 @@ ensure_display() {
   fi
   ensure_image "$DISPLAY_IMAGE" "workspace/display" "browsers=$BROWSERS" \
     "${browser_args[@]}" || return 1
-  if container_current n8code-display "$DISPLAY_IMAGE" "$DISPLAY_CONFIG_VERSION"; then
-    if ! grep -qx true < <(docker inspect -f '{{.State.Running}}' n8code-display 2>/dev/null); then
-      docker start n8code-display >/dev/null
-    fi
-    return 0
-  fi
-  if docker inspect n8code-display >/dev/null 2>&1; then
-    log "recreating shared display container n8code-display"
-    docker rm -f n8code-display >/dev/null
-  else
-    log "creating shared display container n8code-display"
-  fi
-  docker volume create n8code-display-x11 >/dev/null
-  docker run -d \
-    --name n8code-display \
-    --restart unless-stopped \
-    --label "n8code.config-version=${DISPLAY_CONFIG_VERSION}" \
-    -p 127.0.0.1:6080:6080 \
-    -p 127.0.0.1:6083-6093:6083-6093 \
-    -v n8code-display-x11:/tmp/.X11-unix \
-    "$DISPLAY_IMAGE" >/dev/null
+  # Desktops are per workspace now: the control plane creates one
+  # n8code-desktop-<projectId> container per workspace from this image on the
+  # workspace's Docker network. Retire the old server-wide shared desktop and
+  # its X11 socket volume; never touch user workspace containers.
+  remove_container n8code-display
+  docker volume rm n8code-display-x11 >/dev/null 2>&1 || true
 }
 
 ensure_android() {
@@ -219,7 +204,7 @@ if feature_enabled display; then
   if declare -F n8code_ui_detail >/dev/null 2>&1; then
     n8code_ui_detail "Preparing shared desktop container"
   fi
-  ensure_display || log "warning: shared display container is unavailable"
+  ensure_display || log "warning: desktop image is unavailable"
 else
   remove_container n8code-display
 fi
