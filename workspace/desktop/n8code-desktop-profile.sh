@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # N8 Code per-workspace desktop environment (sourced by login shells and
 # interactive bash). Each workspace folder gets its own desktop X display and
 # Xauthority cookie written under /etc/n8code/desktops/projects/<projectId>/.

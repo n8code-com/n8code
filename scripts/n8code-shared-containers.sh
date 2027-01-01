@@ -26,9 +26,6 @@ log() { printf '[n8code-shared] %s\n' "$*" >&2; }
 ENGINE_DIR="${N8CODE_ENGINE_DIR:-/opt/n8code/core/current}"
 MIRROR_HELPER="${ENGINE_DIR}/scripts/n8code-mirrors.sh"
 DISPLAY_IMAGE="${N8CODE_DISPLAY_IMAGE:-n8code/display:latest}"
-# Keep in sync with DISPLAY_CONFIG_VERSION in
-# apps/api/src/providers/platform-docker-commands.ts.
-DISPLAY_CONFIG_VERSION="${N8CODE_DISPLAY_CONFIG_VERSION:-4}"
 FEATURES="${N8CODE_FEATURES:-}"
 BROWSERS="${N8CODE_BROWSERS:-}"
 

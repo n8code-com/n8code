@@ -170,9 +170,11 @@ new release immediately — no workspace container is stopped, rebuilt or
 recreated, and no image tarball is downloaded. The previous release is kept for
 rollback (`n8code update --rollback`).
 
-The installer keeps `/etc/n8code/host.env` current (`N8CODE_IMAGE_VERSION`,
-`N8CODE_IMAGE_FINGERPRINT`, `N8CODE_IMAGE_SHA256`, `N8CODE_CONTROL_PLANE`) and
-installs the passwordless update rule:
+The installer keeps `/etc/n8code/host.env` current (`N8CODE_ENGINE_COMMIT`,
+`N8CODE_ENGINE_VERSION`, `N8CODE_IMAGE_VERSION`, `N8CODE_IMAGE_FINGERPRINT`,
+`N8CODE_IMAGE_SHA256`, `N8CODE_CONTROL_PLANE`) and installs the passwordless
+update rule. Release identity is `N8CODE_ENGINE_COMMIT` (the public engine Git
+commit); `N8CODE_ENGINE_VERSION` is legacy display metadata from `version.json`:
 
 ```bash
 sudo /usr/local/bin/n8code enable-updates --user <host-user>

@@ -39,6 +39,8 @@ REPO_URL="${N8CODE_REPO_URL:-https://github.com/n8code-com/n8code}"
 CORE_ROOT="${N8CODE_CORE_ROOT:-/opt/n8code/core}"
 ENGINE_DIR="${N8CODE_ENGINE_DIR:-$CORE_ROOT/current}"
 ENGINE_VERSION=""
+ENGINE_COMMIT=""
+MANIFEST_URL="${N8CODE_ENGINE_MANIFEST_URL:-https://get.n8code.com/manifest.json}"
 
 log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m[n8code]\033[0m %s\n' "$*" >&2; }
@@ -703,18 +705,47 @@ require_staged_release_path() {
   printf '%s\n' "$STAGED_RELEASE_DIR"
 }
 
+published_engine_commit() {
+  local manifest ref
+  manifest="$(curl -fsSL --max-time 15 "$MANIFEST_URL" 2>/dev/null || true)"
+  [ -n "$manifest" ] || return 0
+  ref="$(printf '%s' "$manifest" | jq -r '.engine // empty' 2>/dev/null || true)"
+  case "$ref" in
+    *[!0-9a-fA-F]*) return 0 ;;
+  esac
+  [ "${#ref}" -eq 40 ] || return 0
+  printf '%s' "$ref" | tr '[:upper:]' '[:lower:]'
+}
+
 fetch_engine() {
   install -d -m 0755 "$WORK_DIR"
   report runtime "Fetching the public engine" 10
   ensure_core_layout
   local releases_dir="$CORE_ROOT/releases"
-  local staging
+  local staging engine_ref pinned=0
   staging="$(mktemp -d "$releases_dir/.staging.XXXXXX")"
-  log "Cloning ${REPO_URL} into a staged release"
-  if ! git clone --depth 1 "$REPO_URL" "$staging" >/dev/null 2>&1; then
-    rm -rf "$staging"
-    die "Could not clone ${REPO_URL}"
+  engine_ref="$(published_engine_commit)"
+  if [ -n "$engine_ref" ]; then
+    log "Staging the published engine commit ${engine_ref:0:12}"
+    if git -C "$staging" init -q \
+      && git -C "$staging" remote add origin "$REPO_URL" \
+      && git -C "$staging" fetch --depth 1 origin "$engine_ref" >/dev/null 2>&1 \
+      && git -C "$staging" checkout -q FETCH_HEAD; then
+      pinned=1
+    else
+      rm -rf "$staging"
+      staging="$(mktemp -d "$releases_dir/.staging.XXXXXX")"
+      log "warning: could not fetch published engine commit ${engine_ref:0:12}; using ${REPO_URL} HEAD"
+    fi
   fi
+  if [ "$pinned" != "1" ]; then
+    log "Cloning ${REPO_URL} into a staged release"
+    if ! git clone --depth 1 "$REPO_URL" "$staging" >/dev/null 2>&1; then
+      rm -rf "$staging"
+      die "Could not clone ${REPO_URL}"
+    fi
+  fi
+  ENGINE_COMMIT="$(git -C "$staging" rev-parse HEAD 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
   ENGINE_VERSION="$(jq -r '.version // empty' "$staging/version.json" 2>/dev/null || true)"
   [ -n "$ENGINE_VERSION" ] || ENGINE_VERSION="$(git -C "$staging" rev-parse --short HEAD 2>/dev/null || true)"
   [ -n "$ENGINE_VERSION" ] || ENGINE_VERSION="unknown"
@@ -754,7 +785,8 @@ fetch_engine() {
 
   local stamp safe_version release_id release_dir
   stamp="$(date -u +%Y%m%d%H%M%S)"
-  safe_version="$(printf '%s' "$ENGINE_VERSION" | tr -c 'A-Za-z0-9._-' '-')"
+  safe_version="$(printf '%s' "${ENGINE_COMMIT:-$ENGINE_VERSION}" | cut -c1-12 | tr -c 'A-Za-z0-9._-' '-')"
+  [ -n "$safe_version" ] || safe_version="unknown"
   release_id="${stamp}-${safe_version}"
   release_dir="$releases_dir/$release_id"
   if [ -e "$release_dir" ]; then
@@ -769,7 +801,8 @@ fetch_engine() {
   STAGED_RELEASE_ID="$release_id"
   STAGED_RELEASE_DIR="$release_dir"
   report build "Core release ${release_id} staged" 35
-  log "Engine ${ENGINE_VERSION:0:12} staged at ${release_dir}"
+  local display_ref="${ENGINE_COMMIT:-$ENGINE_VERSION}"
+  log "Engine ${display_ref:0:12} staged at ${release_dir}"
 }
 
 run_update() {
@@ -874,6 +907,7 @@ run_update() {
   stage_event runtime "Fetching the public engine"
   fetch_engine
   local version="$ENGINE_VERSION"
+  [ -n "$ENGINE_COMMIT" ] && version="${ENGINE_COMMIT:0:12}"
   local fingerprint=""
   local image_changed=0
 
@@ -895,6 +929,7 @@ run_update() {
     --ssh-pubkey-file "$key_file"
     --ssh-user "$ssh_user"
     --engine-dir "$STAGED_RELEASE_DIR"
+    --engine-commit "$ENGINE_COMMIT"
     --image-version "$version"
     --image-fingerprint "$fingerprint"
     --control-plane "$control_plane"
@@ -910,9 +945,10 @@ run_update() {
   if [ -n "$swap_gb" ]; then
     installer_args+=(--swap-gb "$swap_gb")
   fi
-  local previous_active_version=""
+  local previous_active_version="" previous_active_commit=""
   if [ -f /etc/n8code/host.env ]; then
     previous_active_version="$(grep -E '^N8CODE_ENGINE_VERSION=' /etc/n8code/host.env 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
+    previous_active_commit="$(grep -E '^N8CODE_ENGINE_COMMIT=' /etc/n8code/host.env 2>/dev/null | head -1 | cut -d= -f2- | tr -d "'\"" || true)"
   fi
   bash "$installer_path" "${installer_args[@]}" || fail_update "Host installer failed"
 
@@ -922,8 +958,13 @@ run_update() {
   if ! activate_staged_release; then
     # Do not leave host.env claiming the new release while `current` still
     # points at the old one.
-    if [ -f /etc/n8code/host.env ] && [ -n "$previous_active_version" ]; then
-      sed -i "s/^N8CODE_ENGINE_VERSION=.*/N8CODE_ENGINE_VERSION=${previous_active_version}/" /etc/n8code/host.env 2>/dev/null || true
+    if [ -f /etc/n8code/host.env ]; then
+      if [ -n "$previous_active_version" ]; then
+        sed -i "s/^N8CODE_ENGINE_VERSION=.*/N8CODE_ENGINE_VERSION=${previous_active_version}/" /etc/n8code/host.env 2>/dev/null || true
+      fi
+      if [ -n "$previous_active_commit" ]; then
+        sed -i "s/^N8CODE_ENGINE_COMMIT=.*/N8CODE_ENGINE_COMMIT=${previous_active_commit}/" /etc/n8code/host.env 2>/dev/null || true
+      fi
     fi
     fail_update "Could not activate the staged core release"
   fi
@@ -1491,13 +1532,16 @@ ui_emit_step runtime "Fetching n8code engine"
 report runtime "Downloading the engine" 10
 fetch_engine
 activate_staged_release
-ui_emit_step runtime "n8code ${ENGINE_VERSION} staged" 25
+STAGED_DISPLAY_REF="${ENGINE_COMMIT:0:12}"
+[ -n "$STAGED_DISPLAY_REF" ] || STAGED_DISPLAY_REF="$ENGINE_VERSION"
+ui_emit_step runtime "n8code ${STAGED_DISPLAY_REF} staged" 25
 
 printf '%s\n' "$PUBLIC_KEY" >"$KEY_PATH"
 chmod 0600 "$KEY_PATH"
 
 INSTALL_ARGS=(--ssh-pubkey-file "$KEY_PATH" --ssh-user n8code --yes
   --engine-dir "$ENGINE_DIR"
+  --engine-commit "$ENGINE_COMMIT"
   --control-plane "$CONTROL_PLANE"
   --features "$FEATURES"
   --browsers "$BROWSERS")

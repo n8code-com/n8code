@@ -12,8 +12,11 @@
  * Input keystrokes are forwarded as hex bytes through `send-keys -H`, window
  * resizes are applied with `refresh-client -C`, and the visible tmux screen is
  * written in place after attach/resize. Control mode does not replay the pane
- * screen, so without the in-place snapshot a fresh attach (or a resize while
- * hidden) could leave the outer terminal blank, half filled or on an old size.
+ * screen (nor the application's smcup/rmcup switch), so the first snapshot
+ * synchronises the outer terminal's alternate-screen state from
+ * `#{alternate_on}` before painting it. Without that a reattach to a running
+ * full-screen agent leaves the outer xterm on the primary buffer while the
+ * pane is on the alternate screen, accumulating stale rows in scrollback.
  *
  *   n8code-terminal-attach [--socket <tmux-socket>] <tmux-session>
  */
@@ -208,6 +211,8 @@ const restore = () => {
  * positioning with autowrap off updates the visible grid without adding
  * scrollback or scrolling the terminal.
  */
+let firstSnapshot = true
+
 function syncScreen() {
   if (closed) return
   const meta = spawnSync(
@@ -218,14 +223,18 @@ function syncScreen() {
       "-p",
       "-t",
       session,
-      "#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag}",
+      "#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag} #{alternate_on} #{wrap_flag}",
     ],
     { env: tmuxEnv, encoding: "utf8", timeout: 2_000 },
   )
   if (meta.status !== 0) return
   const fields = meta.stdout.trim().split(/\s+/).map(Number)
-  if (fields.length < 5 || fields.some((value) => !Number.isFinite(value))) return
+  if (fields.length < 5 || fields.slice(0, 5).some((value) => !Number.isFinite(value))) {
+    return
+  }
   const [paneWidth, paneHeight, cursorX, cursorY, cursorFlag] = fields
+  const alternateOn = fields[5] === 1 ? 1 : 0
+  const wrapFlag = fields[6] === 0 ? 0 : 1
   const size = currentSize()
   if (paneWidth !== size.cols || paneHeight !== size.rows) {
     // The control client has not applied refresh-client -C yet; resend and
@@ -257,7 +266,15 @@ function syncScreen() {
     ? capture.stdout.slice(0, -1)
     : capture.stdout
   const lines = raw.split("\n").map((line) => line.replace(/\r$/, ""))
-  const parts = ["\x1b[?7l", "\x1b[?25l"]
+  const parts = []
+  if (firstSnapshot) {
+    // Control mode only forwards future %output, so a pane that entered the
+    // alternate screen before this attach never sent smcup to the outer
+    // terminal. Canonicalise both sides before painting the snapshot.
+    parts.push("\x1b[?1049l")
+    if (alternateOn === 1) parts.push("\x1b[?1049h")
+  }
+  parts.push("\x1b[?7l", "\x1b[?25l")
   for (let row = 0; row < paneHeight; row += 1) {
     parts.push(
       `\x1b[${row + 1};1H\x1b[0m\x1b[2K${lines[row] ?? ""}\x1b[0m`,
@@ -267,8 +284,9 @@ function syncScreen() {
   const cy = Math.max(0, Math.min(size.rows - 1, Math.floor(cursorY)))
   parts.push(`\x1b[${cy + 1};${cx + 1}H`)
   parts.push(cursorFlag === 1 ? "\x1b[?25h" : "\x1b[?25l")
-  parts.push("\x1b[?7h")
+  parts.push(wrapFlag === 0 ? "\x1b[?7l" : "\x1b[?7h")
   writeOut(Buffer.from(parts.join(""), "utf8"))
+  firstSnapshot = false
 }
 
 let snapshotTimer = null

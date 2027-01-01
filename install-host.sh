@@ -32,6 +32,7 @@ ASSUME_YES="${N8CODE_ASSUME_YES:-0}"
 UPDATE="${N8CODE_UPDATE:-0}"
 IMAGE_VERSION="${N8CODE_IMAGE_VERSION:-}"
 ENGINE_VERSION=""
+ENGINE_COMMIT="${N8CODE_ENGINE_COMMIT:-}"
 CONTROL_PLANE="${N8CODE_CONTROL_PLANE:-https://api.n8code.com}"
 CORE_ROOT="${N8CODE_CORE_ROOT:-/opt/n8code/core}"
 SITE_EDGE_PORT="${N8CODE_SITE_EDGE_PORT:-8090}"
@@ -58,6 +59,9 @@ version_json_field() {
 ENGINE_VERSION="$(version_json_field version)"
 if [ -z "$ENGINE_VERSION" ] && command -v git >/dev/null 2>&1; then
   ENGINE_VERSION="$(git -C "$ENGINE_DIR" rev-parse --short HEAD 2>/dev/null || true)"
+fi
+if [ -z "$ENGINE_COMMIT" ] && command -v git >/dev/null 2>&1; then
+  ENGINE_COMMIT="$(git -C "$ENGINE_DIR" rev-parse HEAD 2>/dev/null || true)"
 fi
 if [ -z "${IMAGE_VERSION:-}" ]; then
   IMAGE_VERSION="$(version_json_field image)"
@@ -186,6 +190,7 @@ while [ $# -gt 0 ]; do
     --update) UPDATE=1; shift ;;
     --yes) ASSUME_YES=1; shift ;;
     --image-version) IMAGE_VERSION="$2"; shift 2 ;;
+    --engine-commit) ENGINE_COMMIT="$2"; shift 2 ;;
     # Legacy no-op flags kept so an older `n8code update` can still hand off
     # to this installer during upgrades.
     --no-image|--no-forward-unit) shift ;;
@@ -594,6 +599,7 @@ host_env_line N8CODE_BROWSERS "$BROWSERS"
 host_env_line N8CODE_SWAP_GB "$SWAP_EFFECTIVE_GB"
 host_env_line N8CODE_ZRAM "$SWAP_ZRAM"
 host_env_line N8CODE_ENGINE_VERSION "$ENGINE_VERSION"
+host_env_line N8CODE_ENGINE_COMMIT "$ENGINE_COMMIT"
 host_env_line N8CODE_IMAGE_VERSION "$IMAGE_VERSION"
 host_env_line N8CODE_IMAGE_PRESENT 0
 host_env_line N8CODE_IMAGE_FINGERPRINT "$CORE_FINGERPRINT"

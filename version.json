@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.31.1",
-  "image": "2026.12.31.1",
-  "notes": "Human-readable release numbers, no hashes. Bump `version` for any change to the CLI, the host installer or the workspace runtime. Bump `image` only when the image build inputs change: workspace/ or versions.json. A host rebuilds the image only when its `image` version differs from the one recorded in /etc/n8code/host.env."
+  "version": "2026.12.31.2",
+  "image": "2026.12.31.2",
+  "notes": "Legacy display metadata only. Engine release identity is the public repository Git commit (N8CODE_ENGINE_COMMIT); update detection no longer uses this file. Do not hand-bump it for new changes; image rebuilds use content fingerprints."
 }

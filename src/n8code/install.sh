@@ -258,13 +258,16 @@ ui_emit_step runtime "Fetching n8code engine"
 report runtime "Downloading the engine" 10
 fetch_engine
 activate_staged_release
-ui_emit_step runtime "n8code ${ENGINE_VERSION} staged" 25
+STAGED_DISPLAY_REF="${ENGINE_COMMIT:0:12}"
+[ -n "$STAGED_DISPLAY_REF" ] || STAGED_DISPLAY_REF="$ENGINE_VERSION"
+ui_emit_step runtime "n8code ${STAGED_DISPLAY_REF} staged" 25
 
 printf '%s\n' "$PUBLIC_KEY" >"$KEY_PATH"
 chmod 0600 "$KEY_PATH"
 
 INSTALL_ARGS=(--ssh-pubkey-file "$KEY_PATH" --ssh-user n8code --yes
   --engine-dir "$ENGINE_DIR"
+  --engine-commit "$ENGINE_COMMIT"
   --control-plane "$CONTROL_PLANE"
   --features "$FEATURES"
   --browsers "$BROWSERS")

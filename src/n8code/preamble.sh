@@ -39,6 +39,8 @@ REPO_URL="${N8CODE_REPO_URL:-https://github.com/n8code-com/n8code}"
 CORE_ROOT="${N8CODE_CORE_ROOT:-/opt/n8code/core}"
 ENGINE_DIR="${N8CODE_ENGINE_DIR:-$CORE_ROOT/current}"
 ENGINE_VERSION=""
+ENGINE_COMMIT=""
+MANIFEST_URL="${N8CODE_ENGINE_MANIFEST_URL:-https://get.n8code.com/manifest.json}"
 
 log() { printf '\n\033[1;34m[n8code]\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m[n8code]\033[0m %s\n' "$*" >&2; }
