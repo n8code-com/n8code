@@ -39,8 +39,8 @@ RUN set -eu; \
     }; \
     apt_with_fallback apt-get update; \
     apt_with_fallback apt-get install -y --no-install-recommends \
-      ca-certificates curl git jq less libatomic1 openssh-server procps python3 \
-      restic ripgrep sshpass sudo tmux unzip vim xdg-utils xz-utils; \
+      ca-certificates curl git jq less libatomic1 maim openssh-server procps python3 \
+      restic ripgrep sshpass sudo tmux unzip vim wmctrl x11-utils xdg-utils xdotool xz-utils; \
     rm -rf /var/lib/apt/lists/* /tmp/ubuntu.sources.default \
  && (groupadd -g 1001 dev || true) \
  && (useradd -m -u 1001 -g dev -s /bin/bash dev || true) \

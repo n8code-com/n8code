@@ -51,10 +51,27 @@ RUN set -eu; \
  && apt-get install -y /tmp/kasmvnc.deb \
  && rm -f /tmp/kasmvnc.deb /tmp/ubuntu.sources.default \
  && rm -rf /var/lib/apt/lists/* \
+ && rm -f /etc/xdg/autostart/light-locker.desktop \
+          /etc/xdg/autostart/xfce4-screensaver.desktop \
+          /etc/xdg/autostart/xfce4-power-manager.desktop \
+          /etc/xdg/autostart/blueman-applet.desktop \
  && (groupadd -g 1001 dev || true) \
  && (useradd -m -u 1001 -g dev -s /bin/bash dev || true) \
  && mkdir -p /home/dev/.vnc \
  && chown -R dev:dev /home/dev
+
+# KasmVNC expects a self-signed certificate at startup. Bake one into the image
+# so creating a new per-workspace desktop container does not spend seconds
+# generating an RSA key pair on first boot.
+RUN mkdir -p /etc/ssl/private /etc/ssl/certs \
+ && openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
+      -keyout /etc/ssl/private/ssl-cert-snakeoil.key \
+      -out /etc/ssl/certs/ssl-cert-snakeoil.pem \
+      -subj "/CN=n8code-display" >/dev/null 2>&1 \
+ && chown dev:dev /etc/ssl/private/ssl-cert-snakeoil.key \
+      /etc/ssl/certs/ssl-cert-snakeoil.pem \
+ && chmod 0600 /etc/ssl/private/ssl-cert-snakeoil.key \
+ && chmod 0755 /etc/ssl/private
 
 COPY init.sh /usr/local/bin/n8code-display-init
 RUN chmod 0755 /usr/local/bin/n8code-display-init

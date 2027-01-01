@@ -81,14 +81,20 @@ KASM_PID=$!
 
 # Workspaces connect to this X server through the shared socket volume; they
 # also need the MIT cookie, so publish the Xauthority file next to the sockets
-# (workspace containers read it via XAUTHORITY).
-for _ in $(seq 1 30); do
-  [ -f /home/dev/.Xauthority ] && break
-  sleep 1
+# (workspace containers read it via XAUTHORITY). Poll quickly so the control
+# plane's readiness probe returns as soon as KasmVNC is up.
+COOKIE=""
+for _ in $(seq 1 300); do
+  if [ -f /home/dev/.Xauthority ]; then
+    COOKIE="$(HOME=/home/dev xauth list :1 2>/dev/null | awk '{print $3}' | head -1 || true)"
+  fi
+  if [ -n "$COOKIE" ]; then
+    break
+  fi
+  sleep 0.1
 done
 # The cookie entry is bound to this container's hostname; write a wildcard
 # (family Local, no hostname) entry so workspaces with any hostname match it.
-COOKIE="$(HOME=/home/dev xauth list :1 2>/dev/null | awk '{print $3}' | head -1)"
 if [ -n "$COOKIE" ]; then
   rm -f /tmp/.X11-unix/n8code-xauth
   {

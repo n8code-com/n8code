@@ -258,10 +258,32 @@ if [ -z "$version" ]; then
   echo "docker-host-setup: no docker-ce 27.x available for ${ID} ${VERSION_ID}" >&2
   exit 1
 fi
-if declare -F n8code_apt_install >/dev/null 2>&1 && [ -n "${N8CODE_UI_EVENTS:-}" ]; then
-  n8code_apt_install "Installing packages" "docker-ce=${version}" "docker-ce-cli=${version}" containerd.io || exit 1
+# Pin the same Docker 27.5.1 + containerd 1.7.27 combination used by the
+# workspace runtime. Fresh Ubuntu images can already ship Docker 29 (or
+# containerd 2.x), so allow apt to downgrade the installed packages.
+containerd_version=""
+containerd_version="$(apt-cache madison containerd.io \
+  | awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/,"",$2); print $2}' \
+  | grep -E '^1\.7\.27([-~]|$)' | head -1 || true)"
+if [ -z "$containerd_version" ]; then
+  containerd_version="$(apt-cache madison containerd.io \
+    | awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/,"",$2); print $2}' \
+    | grep -E '^1\.7\.' | head -1 || true)"
+fi
+docker_pkgs=("docker-ce=${version}" "docker-ce-cli=${version}")
+if [ -n "$containerd_version" ]; then
+  docker_pkgs+=("containerd.io=${containerd_version}")
 else
-  n8code_apt_get install -y "docker-ce=${version}" "docker-ce-cli=${version}" containerd.io >/dev/null
+  docker_pkgs+=(containerd.io)
+fi
+# Keep an existing rootless-extras package on the same version as dockerd.
+if dpkg -s docker-ce-rootless-extras >/dev/null 2>&1; then
+  docker_pkgs+=("docker-ce-rootless-extras=${version}")
+fi
+if declare -F n8code_apt_install >/dev/null 2>&1 && [ -n "${N8CODE_UI_EVENTS:-}" ]; then
+  n8code_apt_install "Installing packages" --allow-downgrades --allow-change-held-packages "${docker_pkgs[@]}" || exit 1
+else
+  n8code_apt_get install -y --allow-downgrades --allow-change-held-packages "${docker_pkgs[@]}" >/dev/null
 fi
 
 if ! command -v criu >/dev/null 2>&1; then
