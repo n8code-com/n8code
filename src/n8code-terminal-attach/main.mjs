@@ -18,6 +18,14 @@
  * full-screen agent leaves the outer xterm on the primary buffer while the
  * pane is on the alternate screen, accumulating stale rows in scrollback.
  *
+ * Every snapshot also re-applies the pane's input modes (mouse tracking and
+ * encoding, application cursor keys/keypad, insert and origin modes) from the
+ * tmux `mouse_*_flag`/`keypad_*_flag`/`insert_flag`/`origin_flag` formats.
+ * Control mode only forwards future `%output`, so an application that enabled
+ * mouse reporting before this attach (any reattach/reload to a running TUI,
+ * including OpenHands/OpenCode) would otherwise leave the outer xterm with
+ * mouse reporting off and clicks would only select text.
+ *
  *   n8code-terminal-attach [--socket <tmux-socket>] <tmux-session>
  */
 import { spawn, spawnSync } from "node:child_process"
@@ -213,6 +221,25 @@ const restore = () => {
  */
 let firstSnapshot = true
 
+const SNAPSHOT_META_FORMAT = [
+  "#{pane_width}",
+  "#{pane_height}",
+  "#{cursor_x}",
+  "#{cursor_y}",
+  "#{cursor_flag}",
+  "#{alternate_on}",
+  "#{wrap_flag}",
+  "#{mouse_standard_flag}",
+  "#{mouse_button_flag}",
+  "#{mouse_all_flag}",
+  "#{mouse_sgr_flag}",
+  "#{mouse_utf8_flag}",
+  "#{keypad_cursor_flag}",
+  "#{keypad_flag}",
+  "#{insert_flag}",
+  "#{origin_flag}",
+].join(",")
+
 function syncScreen() {
   if (closed) return
   const meta = spawnSync(
@@ -223,18 +250,30 @@ function syncScreen() {
       "-p",
       "-t",
       session,
-      "#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag} #{alternate_on} #{wrap_flag}",
+      SNAPSHOT_META_FORMAT,
     ],
     { env: tmuxEnv, encoding: "utf8", timeout: 2_000 },
   )
   if (meta.status !== 0) return
-  const fields = meta.stdout.trim().split(/\s+/).map(Number)
-  if (fields.length < 5 || fields.slice(0, 5).some((value) => !Number.isFinite(value))) {
+  // Keep comma-separated fields so an unavailable format variable (older tmux)
+  // cannot shift the following columns.
+  const fields = meta.stdout.trim().split(",")
+  if (fields.length < 5 || fields.slice(0, 5).some((value) => value === "" || !Number.isFinite(Number(value)))) {
     return
   }
-  const [paneWidth, paneHeight, cursorX, cursorY, cursorFlag] = fields
-  const alternateOn = fields[5] === 1 ? 1 : 0
-  const wrapFlag = fields[6] === 0 ? 0 : 1
+  const [paneWidth, paneHeight, cursorX, cursorY, cursorFlag] = fields.slice(0, 5).map(Number)
+  const alternateOn = fields[5] === "1" ? 1 : 0
+  const wrapFlag = fields[6] === "0" ? 0 : 1
+  const flag = (index) => fields[index] === "1"
+  const mouseStandard = flag(7)
+  const mouseButton = flag(8)
+  const mouseAll = flag(9)
+  const mouseSgr = flag(10)
+  const mouseUtf8 = flag(11)
+  const keypadCursor = flag(12)
+  const keypad = flag(13)
+  const insert = flag(14)
+  const origin = flag(15)
   const size = currentSize()
   if (paneWidth !== size.cols || paneHeight !== size.rows) {
     // The control client has not applied refresh-client -C yet; resend and
@@ -274,6 +313,28 @@ function syncScreen() {
     parts.push("\x1b[?1049l")
     if (alternateOn === 1) parts.push("\x1b[?1049h")
   }
+  // Mirror the pane's current input modes onto the outer xterm. Reset the
+  // mouse tracking/encoding modes first so an application that exited (or
+  // released mouse capture) between snapshots cannot leave stale tracking on.
+  parts.push(
+    "\x1b[?1000l",
+    "\x1b[?1002l",
+    "\x1b[?1003l",
+    "\x1b[?1005l",
+    "\x1b[?1006l",
+  )
+  if (mouseStandard) parts.push("\x1b[?1000h")
+  if (mouseButton) parts.push("\x1b[?1002h")
+  if (mouseAll) parts.push("\x1b[?1003h")
+  if (mouseSgr) parts.push("\x1b[?1006h")
+  else if (mouseUtf8) parts.push("\x1b[?1005h")
+  parts.push(
+    keypadCursor ? "\x1b[?1h" : "\x1b[?1l",
+    keypad ? "\x1b=" : "\x1b>",
+    // IRM is ANSI mode 4 (CSI 4 h), not a DEC private mode.
+    insert ? "\x1b[4h" : "\x1b[4l",
+    origin ? "\x1b[?6h" : "\x1b[?6l",
+  )
   parts.push("\x1b[?7l", "\x1b[?25l")
   for (let row = 0; row < paneHeight; row += 1) {
     parts.push(

@@ -102,3 +102,44 @@ test("attach snapshots sync the outer alternate-screen state", { skip: !hasTmux(
     tmux(mainSocket, ["kill-server"])
   }
 })
+
+test("attach snapshots sync pane mouse and input modes", { skip: !hasTmux() }, async () => {
+  const socket = `n8attach-modes-${process.pid}-${Date.now()}`
+  try {
+    tmux(socket, [
+      "new-session",
+      "-d",
+      "-s",
+      "modes",
+      // Emit mouse tracking (all-motion + SGR), application cursor keys,
+      // insert mode and origin mode before the helper attaches, like an
+      // already-running OpenHands/OpenCode or vim session on reattach.
+      "printf '\\033[?1003h\\033[?1006h\\033[?1h\\033[4h\\033[?6hMOUSE-MODES\\r\\n'; sleep 5",
+    ])
+    assert.ok(
+      await waitFor(() => {
+        const flags = tmux(socket, [
+          "display-message",
+          "-p",
+          "-t",
+          "modes",
+          "#{mouse_all_flag}#{mouse_sgr_flag}#{keypad_cursor_flag}#{insert_flag}#{origin_flag}",
+        ]).stdout.trim()
+        return flags === "11111"
+      }),
+      "pane did not enable its input modes",
+    )
+    const output = await captureAttach(socket, "modes", "MOUSE-MODES")
+    assert.ok(
+      output.includes("\x1b[?1000l\x1b[?1002l\x1b[?1003l"),
+      "snapshot did not reset mouse modes first",
+    )
+    assert.ok(output.includes("\x1b[?1003h"), "snapshot did not enable all-motion mouse tracking")
+    assert.ok(output.includes("\x1b[?1006h"), "snapshot did not enable SGR mouse encoding")
+    assert.ok(output.includes("\x1b[?1h"), "snapshot did not enable application cursor keys")
+    assert.ok(output.includes("\x1b[4h"), "snapshot did not enable insert mode")
+    assert.ok(output.includes("\x1b[?6h"), "snapshot did not enable origin mode")
+  } finally {
+    tmux(socket, ["kill-server"])
+  }
+})
