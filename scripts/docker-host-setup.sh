@@ -122,16 +122,22 @@ ensure_container_sandbox_profiles() {
     echo "docker-host-setup: warning: missing $seccomp_src; workspace sandbox may stay restricted" >&2
   fi
   if [ ! -d /sys/kernel/security/apparmor ] || ! command -v apparmor_parser >/dev/null 2>&1; then
+    rm -f /etc/n8code/apparmor-userns
     return 0
   fi
   install -d -m 0755 /etc/apparmor.d
   if [ -f "$apparmor_src" ]; then
     install -m 0644 "$apparmor_src" /etc/apparmor.d/n8code-userns
   else
+    rm -f /etc/n8code/apparmor-userns
     echo "docker-host-setup: warning: missing $apparmor_src; workspace sandbox may stay restricted" >&2
     return 0
   fi
-  if ! apparmor_parser -r -W /etc/apparmor.d/n8code-userns >/dev/null 2>&1; then
+  if apparmor_parser -r -W /etc/apparmor.d/n8code-userns >/dev/null 2>&1; then
+    printf 'loaded\n' > /etc/n8code/apparmor-userns
+    chmod 0644 /etc/n8code/apparmor-userns
+  else
+    rm -f /etc/n8code/apparmor-userns
     echo "docker-host-setup: warning: could not load n8code-userns AppArmor profile; workspace sandbox may stay restricted" >&2
   fi
   return 0
