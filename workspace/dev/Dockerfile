@@ -12,6 +12,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LC_ALL=C.UTF-8
 
 ARG APT_MIRROR=""
+# Desktop GUI runtime package list shared with the control plane's in-place
+# profile update for existing workspaces (one source of truth).
+COPY desktop-runtime-packages.txt /tmp/n8code-desktop-runtime-packages.txt
 # ubuntu:24.04 has no ca-certificates yet: install the CA bundle from the
 # default Ubuntu sources before switching apt to an HTTPS mirror. The default
 # sources stay in a saved copy: a mirror can be stale or partially synced
@@ -38,10 +41,15 @@ RUN set -eu; \
       "$@"; \
     }; \
     apt_with_fallback apt-get update; \
+    desktop_packages="$(sed 's/#.*//' /tmp/n8code-desktop-runtime-packages.txt | tr '\n' ' ')"; \
     apt_with_fallback apt-get install -y --no-install-recommends \
       ca-certificates curl git jq less libatomic1 maim openssh-server procps python3 \
-      restic ripgrep sshpass sudo tmux unzip vim wmctrl x11-utils xdg-utils xdotool xz-utils; \
-    rm -rf /var/lib/apt/lists/* /tmp/ubuntu.sources.default \
+      restic ripgrep sshpass sudo tmux unzip vim wmctrl x11-utils xdg-utils xdotool xz-utils \
+      $desktop_packages; \
+    install -d -m 0755 /etc/n8code; \
+    sha256sum /tmp/n8code-desktop-runtime-packages.txt | cut -d' ' -f1 > /etc/n8code/desktop-runtime; \
+    chmod 0644 /etc/n8code/desktop-runtime; \
+    rm -rf /var/lib/apt/lists/* /tmp/ubuntu.sources.default /tmp/n8code-desktop-runtime-packages.txt \
  && (groupadd -g 1001 dev || true) \
  && (useradd -m -u 1001 -g dev -s /bin/bash dev || true) \
  && printf '%s\n' 'dev ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/dev \
@@ -86,8 +94,22 @@ RUN printf '%s\n' 'export PATH="/opt/n8code/core/toolchains/bin:/home/dev/.local
       'export DOTNET_CLI_HOME="$HOME/.dotnet"' \
       'export NUGET_PACKAGES="$HOME/.nuget/packages"' \
       'ulimit -c 0 2>/dev/null || true' \
+      'if [ -z "${ELECTRON_DISABLE_SANDBOX:-}" ] && ! unshare -Ur true 2>/dev/null; then' \
+      '  export ELECTRON_DISABLE_SANDBOX=1' \
+      'fi' \
+      'if [ -z "${XDG_RUNTIME_DIR:-}" ]; then' \
+      '  _n8code_runtime="/tmp/runtime-$(id -u)"' \
+      '  mkdir -p -m 0700 "$_n8code_runtime" 2>/dev/null || true' \
+      '  if [ -d "$_n8code_runtime" ] && [ "$(stat -c %u "$_n8code_runtime" 2>/dev/null)" = "$(id -u)" ]; then export XDG_RUNTIME_DIR="$_n8code_runtime"; fi' \
+      '  unset _n8code_runtime' \
+      'fi' \
       > /etc/profile.d/n8code-core.sh \
  && chmod 0644 /etc/profile.d/n8code-core.sh
+
+# Interactive non-login bash reads /etc/bash.bashrc, not /etc/profile.d, so
+# source the workspace core profile there too (PATH, XDG_RUNTIME_DIR and the
+# Electron sandbox setting for workspace desktop apps).
+RUN printf '\n# N8code: core workspace environment for interactive non-login shells.\n[ -r /etc/profile.d/n8code-core.sh ] && . /etc/profile.d/n8code-core.sh  # n8code-core-profile\n' >> /etc/bash.bashrc
 
 # Never write core dumps into project folders: a crashed Node/Next process can
 # drop a multi-GB core.<pid> file that fills the shared host disk.

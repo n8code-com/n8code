@@ -4,8 +4,21 @@
 # /tmp/.X11-unix volume with DISPLAY=:1.
 set -euo pipefail
 
-mkdir -p /tmp/.X11-unix /home/dev/.vnc /etc/ssl/private
+mkdir -p /tmp/.X11-unix /home /home/dev/.vnc /home/dev/.config /home/dev/.local/share /etc/ssl/private
 chmod 1777 /tmp/.X11-unix
+# /home is a persistent volume for this workspace desktop. Only create/chown
+# the top-level home dirs when missing; keep user files and configs intact.
+if id -u dev >/dev/null 2>&1; then
+  chown dev:dev /home/dev /home/dev/.vnc /home/dev/.config /home/dev/.local /home/dev/.local/share 2>/dev/null || true
+  chmod 0755 /home/dev 2>/dev/null || true
+  if [ ! -f /home/dev/.bashrc ] && [ -f /etc/skel/.bashrc ]; then
+    cp /etc/skel/.bashrc /home/dev/.bashrc 2>/dev/null || true
+    chown dev:dev /home/dev/.bashrc 2>/dev/null || true
+  fi
+fi
+if [ ! -d /home/dev/Desktop ]; then
+  install -d -m 0755 -o dev -g dev /home/dev/Desktop 2>/dev/null || true
+fi
 
 # The X11 socket volume survives container restarts; a stale socket/lock from a
 # previous display container makes KasmVNC refuse to start :1.

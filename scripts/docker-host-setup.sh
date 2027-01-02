@@ -106,6 +106,38 @@ if [ -f "$SWAP_HELPER" ]; then
   bash "$SWAP_HELPER" || echo "docker-host-setup: swap setup failed; continuing without new swap" >&2
 fi
 
+# Container sandbox support: Chromium/Electron (and other sandboxed apps)
+# need unprivileged user namespaces inside workspace/desktop containers.
+# Ubuntu 24.04 denies those under docker-default, so install a dedicated
+# AppArmor profile (grants userns) and a Docker seccomp profile with the
+# namespace syscalls allowed for unprivileged processes. Containers only get
+# these when the files/profile exist, so the API keeps working before update.
+ensure_container_sandbox_profiles() {
+  local apparmor_src="$SCRIPT_DIR/../infra/apparmor/n8code-userns"
+  local seccomp_src="$SCRIPT_DIR/../infra/seccomp/n8code-userns.json"
+  mkdir -p /etc/n8code
+  if [ -f "$seccomp_src" ]; then
+    install -m 0644 "$seccomp_src" /etc/n8code/seccomp-userns.json
+  else
+    echo "docker-host-setup: warning: missing $seccomp_src; workspace sandbox may stay restricted" >&2
+  fi
+  if [ ! -d /sys/kernel/security/apparmor ] || ! command -v apparmor_parser >/dev/null 2>&1; then
+    return 0
+  fi
+  install -d -m 0755 /etc/apparmor.d
+  if [ -f "$apparmor_src" ]; then
+    install -m 0644 "$apparmor_src" /etc/apparmor.d/n8code-userns
+  else
+    echo "docker-host-setup: warning: missing $apparmor_src; workspace sandbox may stay restricted" >&2
+    return 0
+  fi
+  if ! apparmor_parser -r -W /etc/apparmor.d/n8code-userns >/dev/null 2>&1; then
+    echo "docker-host-setup: warning: could not load n8code-userns AppArmor profile; workspace sandbox may stay restricted" >&2
+  fi
+  return 0
+}
+ensure_container_sandbox_profiles
+
 # FUSE device for unprivileged Docker workspaces: cross-server shared folders
 # mount sshfs inside the container through a short-lived control-plane exec.
 # The container receives only /dev/fuse; normal processes stay unprivileged.

@@ -1,0 +1,30 @@
+# N8 Code workspace/desktop container AppArmor profile.
+#
+# Ubuntu 24.04 restricts unprivileged user namespace creation unless the
+# process runs under a profile that grants `userns,`. Chromium/Electron and
+# browser sandboxes need user namespaces inside workspace and desktop
+# containers. This profile replaces docker-default for those containers and
+# keeps the normal Deny rules for host-only kernel interfaces.
+#include <tunables/global>
+
+profile n8code-userns flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  userns,
+  network,
+  capability,
+  file,
+  umount,
+  mount,
+  remount,
+  pivot_root,
+  signal (receive, send),
+  ptrace (trace, read, tracedby, readby),
+  unix,
+  dbus,
+
+  deny /sys/firmware/** rwklx,
+  deny /proc/acpi/** rw,
+  deny /proc/sysrq-trigger rwklx,
+  deny /sys/kernel/security/** rwklx,
+}

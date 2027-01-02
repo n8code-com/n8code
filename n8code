@@ -760,6 +760,8 @@ fetch_engine() {
     scripts/n8code-android.sh scripts/n8code-android-binder.sh \
     scripts/n8code-mirrors.sh \
     scripts/workspace-bundles.sh workspace/dev/Dockerfile \
+    workspace/dev/desktop-runtime-packages.txt \
+    infra/apparmor/n8code-userns infra/seccomp/n8code-userns.json \
     workspace/site/Dockerfile workspace/relay/Dockerfile workspace/relay/agent.mjs \
     workspace/relay/lib/config.mjs workspace/relay/lib/ssh-master.mjs \
     workspace/edge/lib/proxy.mjs workspace/edge/lib/routes.mjs; do
