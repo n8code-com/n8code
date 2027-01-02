@@ -87,7 +87,7 @@ site_image_fingerprint() {
     local file
     for file in \
       site/Dockerfile site/init.sh site/server.mjs \
-      edge/router.mjs edge/Caddyfile; do
+      site/lib/*.mjs edge/router.mjs edge/lib/*.mjs edge/Caddyfile; do
       [ -f "$file" ] || continue
       printf '%s\n' "$file"
       cat "$file"

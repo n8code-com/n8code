@@ -324,7 +324,9 @@ fetch_engine() {
     scripts/n8code-android.sh scripts/n8code-android-binder.sh \
     scripts/n8code-mirrors.sh \
     scripts/workspace-bundles.sh workspace/dev/Dockerfile \
-    workspace/site/Dockerfile workspace/relay/Dockerfile workspace/relay/agent.mjs; do
+    workspace/site/Dockerfile workspace/relay/Dockerfile workspace/relay/agent.mjs \
+    workspace/relay/lib/config.mjs workspace/relay/lib/ssh-master.mjs \
+    workspace/edge/lib/proxy.mjs workspace/edge/lib/routes.mjs; do
     if [ ! -f "$staging/$required" ]; then
       rm -rf "$staging"
       die "Engine release validation failed: missing ${required}"

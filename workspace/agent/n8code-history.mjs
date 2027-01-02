@@ -1033,7 +1033,6 @@ function commandRename(args) {
   }
   return { ok: true, moved, entry }
 }
-
 function commandList(args) {
   const config = readConfig()
   const { abs, rel } = resolveRelative(args.path)

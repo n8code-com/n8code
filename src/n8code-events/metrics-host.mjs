@@ -47,6 +47,17 @@ function readCpuStats() {
   return rows
 }
 
+function readCpuModel() {
+  const text = readText("/proc/cpuinfo") ?? ""
+  for (const line of text.split("\n")) {
+    const match = /^(?:model name|Hardware|Model)\s*:\s*(.*)$/.exec(line)
+    if (!match) continue
+    const model = match[1].trim()
+    if (model) return model
+  }
+  return undefined
+}
+
 function cpuDelta(previous, current) {
   if (!previous || !current) {
     return { total: 1, idle: 1, user: 0, system: 0, iowait: 0 }
@@ -67,7 +78,7 @@ function percent(part, total) {
   return Math.round(Math.min(100, Math.max(0, (part / total) * 100)) * 10) / 10
 }
 
-function cpuMetrics(previous, current) {
+function cpuMetrics(previous, current, model) {
   const cores =
     [...current.keys()].filter((label) => /^cpu\d+$/.test(label)).length || 1
   const overall = cpuDelta(previous.get("cpu"), current.get("cpu"))
@@ -81,6 +92,7 @@ function cpuMetrics(previous, current) {
   }
   return {
     cores,
+    ...(model ? { model } : {}),
     usagePct: percent(overall.total - overall.idle, overall.total),
     userPct: percent(overall.user, overall.total),
     systemPct: percent(overall.system, overall.total),
@@ -343,104 +355,3 @@ function containerList(processes) {
  * and process metadata is cached per PID/starttime so unchanged processes only
  * read one `stat` file per sample.
  */
-function createWorkspaceMetricsSampler(options) {
-  const hostname = os.hostname()
-  const kernel = os.release()
-  const metaCache = new Map()
-  let running = false
-  let timer = null
-  let previousCpu = null
-  let previousProcs = new Map()
-  let previousAt = 0
-  let sampleCount = 0
-  let cachedDisk
-
-  const clearTimer = () => {
-    if (timer) clearTimeout(timer)
-    timer = null
-  }
-
-  const schedule = (delay) => {
-    if (!running) return
-    clearTimer()
-    timer = setTimeout(() => {
-      timer = null
-      if (!running) return
-      try {
-        sample()
-      } catch (error) {
-        logError(error)
-      }
-      schedule(METRICS_INTERVAL_MS)
-    }, delay)
-    timer.unref?.()
-  }
-
-  const sample = () => {
-    const now = Date.now()
-    const cpuNow = readCpuStats()
-    const procsNow = readProcessSnapshot()
-    // Hide the broker process itself from the process table (the old API
-    // sampler excluded its own shell for the same reason).
-    procsNow.delete(process.pid)
-    const elapsedMs = Math.max(1, now - previousAt)
-    const windowSec = elapsedMs / 1000
-    const memory = {
-      ...memoryMetrics(readMeminfo()),
-      ...readCgroupMemory(),
-    }
-    const uptimeSec = os.uptime()
-    if (sampleCount % DISK_EVERY_SAMPLES === 0) cachedDisk = readDiskMetrics()
-    sampleCount += 1
-    const processes = buildProcesses(
-      previousProcs,
-      procsNow,
-      metaCache,
-      windowSec,
-      memory.totalKb,
-      uptimeSec,
-    )
-    const metrics = {
-      // Stamped by the API relay / Electron main, which know the workspace id.
-      workspaceId: "",
-      sampledAt: new Date(now).toISOString(),
-      sampleMs: elapsedMs,
-      hostname,
-      kernel,
-      uptimeSec: Math.round(uptimeSec),
-      loadAvg: os.loadavg().slice(0, 3),
-      cpu: cpuMetrics(previousCpu ?? cpuNow, cpuNow),
-      memory,
-      tasks: taskCounts(procsNow),
-      ...(cachedDisk ? { disk: cachedDisk } : {}),
-      processes: processes.slice(0, PROCESS_LIMIT),
-      containers: containerList(processes),
-    }
-    previousCpu = cpuNow
-    previousProcs = procsNow
-    previousAt = now
-    options.onSample(metrics)
-  }
-
-  return {
-    start() {
-      if (running) return
-      running = true
-      sampleCount = 0
-      cachedDisk = undefined
-      metaCache.clear()
-      previousCpu = readCpuStats()
-      previousProcs = readProcessSnapshot()
-      previousProcs.delete(process.pid)
-      previousAt = Date.now()
-      schedule(FIRST_METRICS_DELAY_MS)
-    },
-    stop() {
-      running = false
-      clearTimer()
-      previousCpu = null
-      previousProcs = new Map()
-      metaCache.clear()
-    },
-  }
-}

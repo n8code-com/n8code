@@ -70,7 +70,7 @@ jobs:
       - name: Node syntax
         run: |
           set -euo pipefail
-          for file in workspace/agent/*.mjs workspace/site/*.mjs workspace/edge/*.mjs; do
+          for file in workspace/agent/*.mjs workspace/site/*.mjs workspace/site/lib/*.mjs workspace/edge/*.mjs workspace/edge/lib/*.mjs workspace/relay/*.mjs workspace/relay/lib/*.mjs; do
             node --check "$file"
           done
 

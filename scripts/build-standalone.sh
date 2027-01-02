@@ -126,7 +126,8 @@ build workspace/agent/n8code-history.mjs \
   src/n8code-history/config.mjs \
   src/n8code-history/store.mjs \
   src/n8code-history/diff.mjs \
-  src/n8code-history/commands.mjs \
+  src/n8code-history/commands-write.mjs \
+  src/n8code-history/commands-read.mjs \
   src/n8code-history/watch.mjs \
   src/n8code-history/main.mjs
 
@@ -134,7 +135,8 @@ build workspace/agent/n8code-events.mjs \
   src/n8code-events/header.mjs \
   src/n8code-events/util.mjs \
   src/n8code-events/watcher.mjs \
-  src/n8code-events/metrics.mjs \
+  src/n8code-events/metrics-host.mjs \
+  src/n8code-events/metrics-sampler.mjs \
   src/n8code-events/server.mjs \
   src/n8code-events/main.mjs
 

@@ -433,6 +433,17 @@ function readCpuStats() {
   return rows
 }
 
+function readCpuModel() {
+  const text = readText("/proc/cpuinfo") ?? ""
+  for (const line of text.split("\n")) {
+    const match = /^(?:model name|Hardware|Model)\s*:\s*(.*)$/.exec(line)
+    if (!match) continue
+    const model = match[1].trim()
+    if (model) return model
+  }
+  return undefined
+}
+
 function cpuDelta(previous, current) {
   if (!previous || !current) {
     return { total: 1, idle: 1, user: 0, system: 0, iowait: 0 }
@@ -453,7 +464,7 @@ function percent(part, total) {
   return Math.round(Math.min(100, Math.max(0, (part / total) * 100)) * 10) / 10
 }
 
-function cpuMetrics(previous, current) {
+function cpuMetrics(previous, current, model) {
   const cores =
     [...current.keys()].filter((label) => /^cpu\d+$/.test(label)).length || 1
   const overall = cpuDelta(previous.get("cpu"), current.get("cpu"))
@@ -467,6 +478,7 @@ function cpuMetrics(previous, current) {
   }
   return {
     cores,
+    ...(model ? { model } : {}),
     usagePct: percent(overall.total - overall.idle, overall.total),
     userPct: percent(overall.user, overall.total),
     systemPct: percent(overall.system, overall.total),
@@ -732,6 +744,7 @@ function containerList(processes) {
 function createWorkspaceMetricsSampler(options) {
   const hostname = os.hostname()
   const kernel = os.release()
+  const cpuModel = readCpuModel()
   const metaCache = new Map()
   let running = false
   let timer = null
@@ -795,7 +808,7 @@ function createWorkspaceMetricsSampler(options) {
       kernel,
       uptimeSec: Math.round(uptimeSec),
       loadAvg: os.loadavg().slice(0, 3),
-      cpu: cpuMetrics(previousCpu ?? cpuNow, cpuNow),
+      cpu: cpuMetrics(previousCpu ?? cpuNow, cpuNow, cpuModel),
       memory,
       tasks: taskCounts(procsNow),
       ...(cachedDisk ? { disk: cachedDisk } : {}),

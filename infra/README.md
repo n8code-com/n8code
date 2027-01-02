@@ -18,6 +18,8 @@ paths below are the real ones.
 | Project checkpoint runtime | `scripts/workspace-checkpoint-runtime.sh` |
 | Android AVD runtime helper | `scripts/workspace-android.sh` |
 | Android SDK/AVD image bake | `scripts/workspace-android-bake.sh` |
+| Windows KVM runtime helper | `scripts/workspace-windows.sh` |
+| Windows Server KVM image bake | `scripts/workspace-windows-bake.sh` |
 | File history helper | `workspace/agent/n8code-history.mjs` (assembled from `src/n8code-history/`) |
 | Backup helper | `workspace/backup/n8code-backup` |
 | Site runtime / edge router | `workspace/site/server.mjs`, `workspace/edge/router.mjs` |

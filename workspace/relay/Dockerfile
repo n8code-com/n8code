@@ -43,6 +43,7 @@ RUN set -eu; \
 RUN install -d -m 0755 /opt/n8code/relay \
  && install -d -m 0700 /root/.ssh
 COPY agent.mjs /opt/n8code/relay/agent.mjs
-RUN chmod 0644 /opt/n8code/relay/agent.mjs
+COPY lib /opt/n8code/relay/lib
+RUN chmod 0644 /opt/n8code/relay/agent.mjs /opt/n8code/relay/lib/*.mjs
 
 ENTRYPOINT ["/usr/bin/node", "/opt/n8code/relay/agent.mjs"]
