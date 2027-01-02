@@ -21,8 +21,12 @@ if [ ! -d /home/dev/Desktop ]; then
 fi
 
 # The X11 socket volume survives container restarts; a stale socket/lock from a
-# previous display container makes KasmVNC refuse to start :1.
-rm -f /tmp/.X11-unix/X1 /tmp/.X1-lock 2>/dev/null || true
+# previous display container makes KasmVNC refuse to start :1. The persistent
+# home also keeps the previous session's .Xauthority: remove it and the
+# published wildcard cookie before starting KasmVNC so we never publish the old
+# cookie while KasmVNC generates a new one for this run.
+rm -f /tmp/.X11-unix/X1 /tmp/.X1-lock /tmp/.X11-unix/n8code-xauth 2>/dev/null || true
+rm -f /home/dev/.Xauthority /home/dev/.ICEauthority 2>/dev/null || true
 
 # KasmVNC serves HTTPS and needs a certificate (the workspace desktop uses the
 # distro snakeoil cert; generate an equivalent here when it is absent).
@@ -98,7 +102,7 @@ KASM_PID=$!
 # plane's readiness probe returns as soon as KasmVNC is up.
 COOKIE=""
 for _ in $(seq 1 300); do
-  if [ -f /home/dev/.Xauthority ]; then
+  if [ -S /tmp/.X11-unix/X1 ] && [ -f /home/dev/.Xauthority ]; then
     COOKIE="$(HOME=/home/dev xauth list :1 2>/dev/null | awk '{print $3}' | head -1 || true)"
   fi
   if [ -n "$COOKIE" ]; then
